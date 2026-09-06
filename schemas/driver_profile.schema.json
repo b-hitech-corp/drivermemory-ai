@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DriverMemory Mobility Profile",
+  "type": "object",
+  "required": ["profile_version", "driver_id", "preferences", "confidence"],
+  "properties": {
+    "profile_version": {"type": "string"},
+    "driver_id": {"type": "string"},
+    "preferences": {
+      "type": "object",
+      "properties": {
+        "acceleration_assertiveness": {"type": "number", "minimum": 0, "maximum": 1},
+        "braking_anticipation": {"type": "number", "minimum": 0, "maximum": 1},
+        "following_distance_preference": {"type": "number", "minimum": 0, "maximum": 1},
+        "lane_change_assertiveness": {"type": "number", "minimum": 0, "maximum": 1},
+        "cornering_comfort": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "confidence": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}}
+  }
+}
