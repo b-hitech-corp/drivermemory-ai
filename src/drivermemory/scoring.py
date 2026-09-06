@@ -39,6 +39,7 @@ def _smoothness(samples: list[TelemetrySample], axis: str, scale: float) -> floa
 def build_profile(driver_id: str, samples: list[TelemetrySample]) -> DriverBehaviorProfile:
     n = len(samples)
     contexts = Counter(f"{s.road_context}:{s.weather_context}" for s in samples)
+    modes = Counter(s.driving_mode for s in samples)
     conf = _confidence(n)
 
     return DriverBehaviorProfile(
@@ -56,6 +57,7 @@ def build_profile(driver_id: str, samples: list[TelemetrySample]) -> DriverBehav
             value=_smoothness(samples, "lateral_accel_mps2", 3.0), confidence=conf, samples=n
         ),
         observed_contexts=dict(contexts),
+        observed_driving_modes=dict(modes),
         verified_samples=n,
         ready_for_personalization=n >= 100,
     )

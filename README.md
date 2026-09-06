@@ -43,10 +43,13 @@ pytest
 
 ## Initial API
 
-- `POST /v1/drivers/{driver_id}/telemetry` — ingest normalized samples.
+- `POST /v1/drivers/{driver_id}/telemetry` — ingest canonical normalized samples.
+- `POST /v1/integrations/tesla/fleet-telemetry/{driver_id}` — ingest decoded, authorized Tesla Fleet Telemetry records and normalize them into DriverMemory events.
 - `GET /v1/drivers/{driver_id}/profile` — calculate and return an MVP behavioral profile.
-- `GET /health` — health check.
+- `GET /health` — health/storage health check.
+
+Telemetry now persists in SQLite. Set `DRIVERMEMORY_DB_PATH` to choose the database location; the default is `data/drivermemory.sqlite3`. Tesla vehicle identifiers are salted and hashed before persistence.
 
 ## Roadmap
 
-See `docs/architecture.md` and `docs/tesla-gap-analysis.md`.
+See `docs/architecture.md`, `docs/p0-data-foundation.md`, and `docs/tesla-gap-analysis.md`.
