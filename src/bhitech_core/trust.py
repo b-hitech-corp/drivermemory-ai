@@ -31,7 +31,7 @@ class EventValidator(Protocol):
 
 
 class TrustPipeline:
-    """Reusable raw/quarantine/approved trust gate inspired by MineLogX."""
+    """Reusable raw/quarantine/approved validation gate."""
 
     def __init__(self, validators: list[EventValidator] | None = None) -> None:
         self.validators = validators or []
