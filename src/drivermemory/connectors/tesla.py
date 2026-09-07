@@ -1,28 +1,19 @@
 from __future__ import annotations
 
-import hashlib
 import os
 from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, Field
 
+from bhitech_core.identity import pseudonymize_identifier
 from .base import TelemetryConnector
 from drivermemory.models import DrivingMode, TelemetrySample
-
 
 MPH_TO_MPS = 0.44704
 
 
 class TeslaFleetTelemetryRecord(BaseModel):
-    """DriverMemory receiver contract for decoded Tesla Fleet Telemetry data.
-
-    Tesla's reference Fleet Telemetry server can dispatch decoded vehicle data
-    to downstream backends. This model is the narrow boundary between that
-    authorized receiver and DriverMemory; it is not Tesla's proprietary wire
-    protocol.
-    """
-
     vehicle_id: str = Field(min_length=1, description="VIN or upstream opaque vehicle identifier")
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     signals: dict[str, Any] = Field(min_length=1)
@@ -36,48 +27,31 @@ class TeslaFleetTelemetryBatch(BaseModel):
 
 
 class TeslaFleetTelemetryNormalizer:
-    """Normalize documented Tesla Fleet Telemetry fields into DriverMemory events.
-
-    Fleet Telemetry is change-based, so records may contain only a subset of
-    signals. The normalizer carries the latest known state per vehicle and emits
-    an event once speed + both acceleration axes are known.
-    """
-
     CORE_FIELDS = {"VehicleSpeed", "LongitudinalAcceleration", "LateralAcceleration"}
 
     def __init__(self, vehicle_hash_salt: str | None = None) -> None:
-        self.vehicle_hash_salt = vehicle_hash_salt or os.getenv(
-            "DRIVERMEMORY_VEHICLE_HASH_SALT", "dev-only-change-me"
-        )
+        self.vehicle_hash_salt = vehicle_hash_salt or os.getenv("DRIVERMEMORY_VEHICLE_HASH_SALT", "dev-only-change-me")
         self._state: dict[str, dict[str, Any]] = {}
 
     def hash_vehicle_id(self, vehicle_id: str) -> str:
-        material = f"{self.vehicle_hash_salt}:{vehicle_id}".encode("utf-8")
-        return hashlib.sha256(material).hexdigest()
+        return pseudonymize_identifier(vehicle_id, salt=self.vehicle_hash_salt, namespace="tesla_vehicle")
 
     def normalize_record(self, record: TeslaFleetTelemetryRecord) -> TelemetrySample | None:
         state = self._state.setdefault(record.vehicle_id, {})
         state.update(record.signals)
-
         if not self.CORE_FIELDS.issubset(state):
             return None
-
         try:
             speed_mps = max(0.0, float(state["VehicleSpeed"]) * MPH_TO_MPS)
             longitudinal = float(state["LongitudinalAcceleration"])
             lateral = float(state["LateralAcceleration"])
         except (TypeError, ValueError):
             return None
-
         accelerator_raw = _as_float(state.get("PedalPosition"))
         brake_pressure_raw = _as_float(state.get("BrakePedalPos"))
         brake_active = _as_bool(state.get("BrakePedal"))
         latitude, longitude = _extract_location(state.get("Location"))
         heading = _normalize_heading(_as_float(state.get("GpsHeading")))
-
-        # Tesla documents PedalPosition and BrakePedalPos as real values but does
-        # not define them as 0..1 normalized fractions. Preserve the raw values
-        # and leave normalized fields unset rather than inventing semantics.
         return TelemetrySample(
             timestamp=record.timestamp,
             trip_id=record.trip_id,
@@ -96,12 +70,7 @@ class TeslaFleetTelemetryNormalizer:
             driving_mode=record.driving_mode,
             source="tesla_fleet_telemetry",
             source_version=record.source_version,
-            provenance={
-                "adapter": "tesla_fleet_telemetry",
-                "signals_present": sorted(record.signals.keys()),
-                "vehicle_id_retained": False,
-                "speed_source_unit": "mph",
-            },
+            provenance={"adapter": "tesla_fleet_telemetry", "signals_present": sorted(record.signals.keys()), "vehicle_id_retained": False, "speed_source_unit": "mph"},
         )
 
     def normalize_batch(self, records: list[TeslaFleetTelemetryRecord]) -> list[TelemetrySample]:
@@ -114,13 +83,8 @@ class TeslaFleetTelemetryNormalizer:
 
 
 class TeslaFleetTelemetryConnector(TelemetryConnector):
-    """Read-only adapter boundary for authorized Tesla Fleet Telemetry."""
-
     async def fetch_normalized_samples(self) -> list[TelemetrySample]:
-        raise NotImplementedError(
-            "Run Tesla's authorized Fleet Telemetry receiver and forward decoded records "
-            "to DriverMemory's Tesla ingestion endpoint."
-        )
+        raise NotImplementedError("Run Tesla's authorized Fleet Telemetry receiver and forward decoded records to DriverMemory's Tesla ingestion endpoint.")
 
 
 def _as_float(value: Any) -> float | None:

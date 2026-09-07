@@ -1,53 +1,98 @@
 from __future__ import annotations
 
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
-
+from bhitech_core.audit import AuditEvent, AuditStore, SQLiteAuditStore
+from bhitech_core.consent import ConsentGrant, ConsentPurpose, ConsentStore, SQLiteConsentStore
 from .connectors.tesla import TeslaFleetTelemetryBatch, TeslaFleetTelemetryNormalizer
+from .ingestion import ConsentRequiredError, DriverMemoryIngestionService
 from .models import DriverBehaviorProfile, TelemetrySample
 from .scoring import build_profile
 from .store import SQLiteTelemetryStore, TelemetryStore
+from .trust import build_driver_trust_pipeline
 
 
 class TelemetryBatch(BaseModel):
     samples: list[TelemetrySample] = Field(min_length=1, max_length=10_000)
 
 
-def create_app(
-    telemetry_store: TelemetryStore | None = None,
-    tesla_normalizer: TeslaFleetTelemetryNormalizer | None = None,
-) -> FastAPI:
-    app = FastAPI(title="DriverMemory AI", version="0.2.0")
+class ConsentGrantRequest(BaseModel):
+    purpose: ConsentPurpose
+    grantee: str = Field(default="drivermemory", min_length=1)
+    expires_at: datetime | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def create_app(telemetry_store: TelemetryStore | None = None, tesla_normalizer: TeslaFleetTelemetryNormalizer | None = None, consent_store: ConsentStore | None = None, audit_store: AuditStore | None = None, require_ingest_consent: bool | None = None) -> FastAPI:
+    app = FastAPI(title="DriverMemory AI", version="0.3.0")
     store = telemetry_store or SQLiteTelemetryStore()
     normalizer = tesla_normalizer or TeslaFleetTelemetryNormalizer()
+    control_db = Path(os.getenv("DRIVERMEMORY_CONTROL_DB_PATH", "data/drivermemory-control.sqlite3"))
+    consents = consent_store or SQLiteConsentStore(control_db)
+    audits = audit_store or SQLiteAuditStore(control_db)
+    consent_enforced = _env_bool("DRIVERMEMORY_REQUIRE_INGEST_CONSENT", False) if require_ingest_consent is None else require_ingest_consent
+    ingestion = DriverMemoryIngestionService(telemetry_store=store, trust_pipeline=build_driver_trust_pipeline(), consent_store=consents, audit_store=audits, require_ingest_consent=consent_enforced)
 
     @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "storage": "sqlite"}
+    def health() -> dict[str, str | bool]:
+        return {"status": "ok", "storage": "sqlite", "platform_core": "bhitech_core", "consent_enforced": consent_enforced}
+
+    @app.post("/v1/drivers/{driver_id}/consents", response_model=ConsentGrant)
+    def grant_consent(driver_id: str, request: ConsentGrantRequest) -> ConsentGrant:
+        grant = consents.grant(ConsentGrant(subject_id=driver_id, purpose=request.purpose, grantee=request.grantee, expires_at=request.expires_at, metadata=request.metadata))
+        audits.append(AuditEvent(actor="api", action="consent.grant", subject_id=driver_id, resource=str(grant.grant_id), outcome="success", metadata={"purpose": grant.purpose.value, "grantee": grant.grantee}))
+        return grant
+
+    @app.get("/v1/drivers/{driver_id}/consents", response_model=list[ConsentGrant])
+    def list_consents(driver_id: str, active_only: bool = False) -> list[ConsentGrant]:
+        return consents.list_for_subject(driver_id, active_only=active_only)
+
+    @app.delete("/v1/drivers/{driver_id}/consents/{grant_id}", response_model=ConsentGrant)
+    def revoke_consent(driver_id: str, grant_id: UUID) -> ConsentGrant:
+        current = consents.get(grant_id)
+        if current is None or current.subject_id != driver_id:
+            raise HTTPException(status_code=404, detail="Consent grant not found")
+        revoked = consents.revoke(grant_id)
+        assert revoked is not None
+        audits.append(AuditEvent(actor="api", action="consent.revoke", subject_id=driver_id, resource=str(grant_id), outcome="success", metadata={"purpose": revoked.purpose.value, "grantee": revoked.grantee}))
+        return revoked
 
     @app.post("/v1/drivers/{driver_id}/telemetry")
-    def ingest_telemetry(driver_id: str, batch: TelemetryBatch) -> dict[str, int | str]:
-        total = store.add(driver_id, batch.samples)
-        return {"driver_id": driver_id, "accepted": len(batch.samples), "total_samples": total}
+    def ingest_telemetry(driver_id: str, batch: TelemetryBatch) -> dict[str, int | str | dict]:
+        try:
+            result = ingestion.ingest(driver_id, batch.samples, actor="api", resource="normalized_telemetry")
+        except ConsentRequiredError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return {"driver_id": driver_id, "accepted": result.accepted, "quarantined": result.quarantined, "total_samples": result.total_samples, "issue_counts": result.issue_counts}
 
     @app.post("/v1/integrations/tesla/fleet-telemetry/{driver_id}")
-    def ingest_tesla_fleet_telemetry(
-        driver_id: str, batch: TeslaFleetTelemetryBatch
-    ) -> dict[str, int | str]:
+    def ingest_tesla_fleet_telemetry(driver_id: str, batch: TeslaFleetTelemetryBatch) -> dict[str, int | str | dict]:
         samples = normalizer.normalize_batch(batch.records)
-        total = store.add(driver_id, samples) if samples else store.count(driver_id)
-        return {
-            "driver_id": driver_id,
-            "accepted_records": len(batch.records),
-            "emitted_samples": len(samples),
-            "total_samples": total,
-        }
+        try:
+            result = ingestion.ingest(driver_id, samples, actor="tesla_fleet_telemetry", resource="tesla_fleet_telemetry")
+        except ConsentRequiredError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return {"driver_id": driver_id, "accepted_records": len(batch.records), "emitted_samples": len(samples), "accepted_samples": result.accepted, "quarantined_samples": result.quarantined, "total_samples": result.total_samples, "issue_counts": result.issue_counts}
 
     @app.get("/v1/drivers/{driver_id}/profile", response_model=DriverBehaviorProfile)
     def get_profile(driver_id: str) -> DriverBehaviorProfile:
         samples = store.get(driver_id)
         if not samples:
             raise HTTPException(status_code=404, detail="No telemetry for this driver")
+        audits.append(AuditEvent(actor="api", action="profile.read", subject_id=driver_id, resource="driver_behavior_profile", outcome="success", metadata={"samples": len(samples)}))
         return build_profile(driver_id, samples)
 
     return app
