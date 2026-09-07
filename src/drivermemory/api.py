@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from bhitech_core.agents import AgentContext
@@ -15,6 +16,7 @@ from bhitech_core.consent import ConsentGrant, ConsentPurpose, ConsentStore, SQL
 
 from .behavior import DriverBehaviorAgent
 from .connectors.tesla import TeslaFleetTelemetryBatch, TeslaFleetTelemetryNormalizer
+from .demo import DemoScenario, generate_demo_samples
 from .ingestion import ConsentRequiredError, DriverMemoryIngestionService
 from .models import DriverBehaviorAnalysis, DriverBehaviorProfile, TelemetrySample
 from .scoring import build_profile
@@ -33,6 +35,28 @@ class ConsentGrantRequest(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class DemoSeedRequest(BaseModel):
+    scenario: DemoScenario = "balanced"
+    human_samples: int = Field(default=600, ge=30, le=5_000)
+    ads_samples: int = Field(default=60, ge=0, le=1_000)
+    reset_existing: bool = True
+    grant_ingest_consent: bool = True
+
+
+def _cors_origins() -> list[str]:
+    configured = os.getenv("DRIVERMEMORY_CORS_ORIGINS")
+    if configured:
+        return [origin.strip() for origin in configured.split(",") if origin.strip()]
+    return [
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:5173",
+        "https://drivermemory.com",
+        "https://www.drivermemory.com",
+    ]
+
+
 def _env_bool(name: str, default: bool = False) -> bool:
     value = os.getenv(name)
     if value is None:
@@ -48,7 +72,18 @@ def create_app(
     require_ingest_consent: bool | None = None,
     behavior_agent: DriverBehaviorAgent | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="DriverMemory AI", version="0.4.0")
+    app = FastAPI(
+        title="DriverMemory AI",
+        version="0.5.0",
+        description="Portable driver behavioral identity and mobility risk data layer",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins(),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+    )
     store = telemetry_store or SQLiteTelemetryStore()
     normalizer = tesla_normalizer or TeslaFleetTelemetryNormalizer()
     behavior = behavior_agent or DriverBehaviorAgent()
@@ -69,6 +104,15 @@ def create_app(
         require_ingest_consent=consent_enforced,
     )
 
+    @app.get("/")
+    def root() -> dict[str, str]:
+        return {
+            "service": "DriverMemory AI API",
+            "status": "ok",
+            "docs": "/docs",
+            "health": "/health",
+        }
+
     @app.get("/health")
     def health() -> dict[str, str | bool]:
         return {
@@ -78,6 +122,7 @@ def create_app(
             "behavior_agent": behavior.analysis_version,
             "embedding_version": behavior.embedding_version,
             "consent_enforced": consent_enforced,
+            "demo_enabled": _env_bool("DRIVERMEMORY_ENABLE_DEMO", False),
         }
 
     @app.post("/v1/drivers/{driver_id}/consents", response_model=ConsentGrant)
@@ -168,6 +213,79 @@ def create_app(
             "total_samples": result.total_samples,
             "issue_counts": result.issue_counts,
         }
+
+    @app.get("/v1/drivers/{driver_id}/audit", response_model=list[AuditEvent])
+    def list_audit_events(driver_id: str, limit: int = 100) -> list[AuditEvent]:
+        return audits.list_for_subject(driver_id, limit=limit)
+
+    @app.post("/v1/demo/drivers/{driver_id}/seed")
+    def seed_demo_driver(driver_id: str, request: DemoSeedRequest) -> dict[str, Any]:
+        if not _env_bool("DRIVERMEMORY_ENABLE_DEMO", False):
+            raise HTTPException(status_code=404, detail="Demo endpoints are disabled")
+
+        deleted = store.delete(driver_id) if request.reset_existing else 0
+
+        consent_created = False
+        if request.grant_ingest_consent and not consents.has_active(
+            driver_id, ConsentPurpose.TELEMETRY_INGEST
+        ):
+            consents.grant(
+                ConsentGrant(
+                    subject_id=driver_id,
+                    purpose=ConsentPurpose.TELEMETRY_INGEST,
+                    grantee="drivermemory",
+                    metadata={"synthetic_demo": True},
+                )
+            )
+            consent_created = True
+
+        samples = generate_demo_samples(
+            driver_id=driver_id,
+            scenario=request.scenario,
+            human_samples=request.human_samples,
+            ads_samples=request.ads_samples,
+        )
+        try:
+            result = ingestion.ingest(
+                driver_id,
+                samples,
+                actor="demo_seed",
+                resource="synthetic_demo_telemetry",
+            )
+        except ConsentRequiredError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        return {
+            "driver_id": driver_id,
+            "scenario": request.scenario,
+            "deleted_existing_samples": deleted,
+            "generated_human_samples": request.human_samples,
+            "generated_ads_samples": request.ads_samples,
+            "accepted": result.accepted,
+            "quarantined": result.quarantined,
+            "total_samples": result.total_samples,
+            "consent_created": consent_created,
+            "behavior_url": f"/v1/drivers/{driver_id}/behavior",
+            "profile_url": f"/v1/drivers/{driver_id}/profile",
+            "audit_url": f"/v1/drivers/{driver_id}/audit",
+        }
+
+    @app.delete("/v1/demo/drivers/{driver_id}")
+    def reset_demo_driver(driver_id: str) -> dict[str, int | str]:
+        if not _env_bool("DRIVERMEMORY_ENABLE_DEMO", False):
+            raise HTTPException(status_code=404, detail="Demo endpoints are disabled")
+        deleted = store.delete(driver_id)
+        audits.append(
+            AuditEvent(
+                actor="demo_seed",
+                action="demo.reset",
+                subject_id=driver_id,
+                resource="synthetic_demo_telemetry",
+                outcome="success",
+                metadata={"deleted_samples": deleted},
+            )
+        )
+        return {"driver_id": driver_id, "deleted_samples": deleted}
 
     def _load_samples(driver_id: str) -> list[TelemetrySample]:
         samples = store.get(driver_id)

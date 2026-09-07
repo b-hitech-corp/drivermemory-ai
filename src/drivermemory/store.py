@@ -16,6 +16,8 @@ class TelemetryStore(Protocol):
 
     def count(self, driver_id: str) -> int: ...
 
+    def delete(self, driver_id: str) -> int: ...
+
 
 class SQLiteTelemetryStore:
     """Small durable telemetry store for the MVP.
@@ -171,6 +173,16 @@ class SQLiteTelemetryStore:
             ).fetchone()
         return int(row["n"])
 
+    def delete(self, driver_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM telemetry_events WHERE driver_id = ?",
+                (driver_id,),
+            ).fetchone()
+            deleted = int(row["n"])
+            conn.execute("DELETE FROM telemetry_events WHERE driver_id = ?", (driver_id,))
+        return deleted
+
 
 class InMemoryTelemetryStore(SQLiteTelemetryStore):
     """Backward-compatible test helper backed by SQLite in-memory storage.
@@ -180,8 +192,6 @@ class InMemoryTelemetryStore(SQLiteTelemetryStore):
     """
 
     def __init__(self) -> None:
-        # sqlite :memory: databases are per connection, while this store opens a
-        # fresh connection per operation. Use a temporary named file instead.
         import tempfile
 
         handle = tempfile.NamedTemporaryFile(prefix="drivermemory-", suffix=".sqlite3", delete=False)
