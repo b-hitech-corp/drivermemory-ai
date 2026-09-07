@@ -46,7 +46,7 @@ python scripts/bootstrap_tenant.py --slug b-hitech --name "B-HiTech" --plan pilo
 
 The bootstrap command prints a one-time admin API key. Store it securely.
 
-## SaaS API
+## The SaaS API
 
 Tenant administration and dashboard endpoints:
 
