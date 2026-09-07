@@ -33,7 +33,7 @@ uvicorn drivermemory.api:app --reload
 
 Run tests with `pytest`.
 
-## API
+## The API
 
 - `POST /v1/drivers/{driver_id}/consents` — grant purpose-scoped consent.
 - `GET /v1/drivers/{driver_id}/consents` — inspect consent grants.
