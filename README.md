@@ -46,6 +46,6 @@ Run tests with `pytest`.
 
 Telemetry persists in SQLite. Set `DRIVERMEMORY_DB_PATH` to choose the telemetry database location; the default is `data/drivermemory.sqlite3`. Consent and audit use `DRIVERMEMORY_CONTROL_DB_PATH` (default `data/drivermemory-control.sqlite3`). Set `DRIVERMEMORY_REQUIRE_INGEST_CONSENT=true` for strict ingestion consent enforcement. Tesla vehicle identifiers are namespaced, salted, and hashed before persistence.
 
-## Documentation
+## The Documentation
 
 See `docs/architecture.md`, `docs/platform-core.md`, `docs/driver-behavior-agent.md`, `docs/p0-data-foundation.md`, and `docs/tesla-gap-analysis.md`.
