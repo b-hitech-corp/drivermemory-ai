@@ -68,3 +68,23 @@ def test_saas_scopes_block_writes(tmp_path, monkeypatch):
         headers=_headers(key.token),
     )
     assert denied.status_code == 403
+
+
+def test_saas_allows_cors_preflight_without_api_key(tmp_path, monkeypatch):
+    control = tmp_path / "control.sqlite3"
+    monkeypatch.setenv("DRIVERMEMORY_CONTROL_DB_PATH", str(control))
+    monkeypatch.setenv("DRIVERMEMORY_DB_PATH", str(tmp_path / "telemetry.sqlite3"))
+    monkeypatch.setenv("DRIVERMEMORY_API_KEY_PEPPER", "test-pepper")
+    monkeypatch.setenv("DRIVERMEMORY_CORS_ORIGINS", "http://localhost:3000")
+    from drivermemory.saas_api import create_saas_app
+
+    client = TestClient(create_saas_app())
+    response = client.options(
+        "/v1/drivers/driver-1/profile",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:3000"

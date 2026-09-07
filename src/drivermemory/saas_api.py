@@ -88,7 +88,7 @@ class TenantIsolationMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         original_path = request.url.path
-        if not original_path.startswith("/v1/"):
+        if request.method == "OPTIONS" or not original_path.startswith("/v1/"):
             return await call_next(request)
 
         authorization = request.headers.get("authorization", "")
