@@ -14,9 +14,9 @@ DriverMemory is a data and personalization layer, not a replacement autonomous-d
 6. **Consent gateway** — release only the minimum derived data required by an insurer or OEM.
 7. **OEM adapter** — translate portable preferences into manufacturer-supported controls, always inside the OEM safety envelope.
 
-## Reusable B-HiTech platform kernel
+## Platform core
 
-DriverMemory consumes domain-neutral primitives from `src/bhitech_core/`: consent grants, trust gating, pseudonymous identity, immutable audit, and advisory-agent contracts. This follows the reusable platform pattern established in MineLogX while leaving mining-specific schemas/KPIs behind.
+DriverMemory uses `src/bhitech_core/` for domain-neutral platform services: consent grants, trust gating, pseudonymous identity, immutable audit, and advisory-agent contracts. Mobility behavior, OEM semantics, driver attribution, and profile logic remain inside `src/drivermemory/`.
 
 ## Implementation status
 
