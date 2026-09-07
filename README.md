@@ -2,13 +2,13 @@
 
 DriverMemory AI is a portable, driver-owned behavioral profile layer for mobility. It learns how a person drives from authorized telemetry and calibration sessions, converts that history into a privacy-preserving behavioral profile, and exposes safe personalization parameters to compatible autonomous vehicles and risk features to authorized insurance workflows.
 
-## Shared platform foundation
+## Platform foundation
 
-DriverMemory embeds a reusable `bhitech_core` kernel extracted from platform patterns proven in MineLogX AI: consent, trust gating, pseudonymous identity, immutable audit, and provider-neutral advisory-agent contracts. Mining-specific logic is not copied into DriverMemory; only domain-neutral infrastructure patterns are reused.
+DriverMemory includes a domain-neutral internal platform layer under `src/bhitech_core/` for consent, trust gating, pseudonymous identity, immutable audit, and provider-neutral advisory-agent contracts. These primitives support the DriverMemory product without mixing mobility logic into infrastructure code.
 
-See `docs/bhitech-core.md`.
+See `docs/platform-core.md`.
 
-## What this starter does
+## What this project does
 
 - Ingests normalized driving telemetry through a vendor-neutral schema.
 - Runs an explainable Driver Behavior Agent over approved human-attributed telemetry.
@@ -46,6 +46,6 @@ Run tests with `pytest`.
 
 Telemetry persists in SQLite. Set `DRIVERMEMORY_DB_PATH` to choose the telemetry database location; the default is `data/drivermemory.sqlite3`. Consent and audit use `DRIVERMEMORY_CONTROL_DB_PATH` (default `data/drivermemory-control.sqlite3`). Set `DRIVERMEMORY_REQUIRE_INGEST_CONSENT=true` for strict ingestion consent enforcement. Tesla vehicle identifiers are namespaced, salted, and hashed before persistence.
 
-## Roadmap
+## Documentation
 
-See `docs/architecture.md`, `docs/bhitech-core.md`, `docs/driver-behavior-agent.md`, `docs/p0-data-foundation.md`, and `docs/tesla-gap-analysis.md`.
+See `docs/architecture.md`, `docs/platform-core.md`, `docs/driver-behavior-agent.md`, `docs/p0-data-foundation.md`, and `docs/tesla-gap-analysis.md`.
