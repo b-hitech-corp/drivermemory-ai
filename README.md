@@ -1,4 +1,4 @@
-# DriverMemory AI
+# DriverMemory Ai
 
 DriverMemory AI is a portable, driver-owned behavioral profile layer for mobility. It learns how a person drives from authorized telemetry and calibration sessions, converts that history into a privacy-preserving behavioral profile, and exposes safe personalization parameters to compatible autonomous vehicles and risk features to authorized insurance workflows.
 
