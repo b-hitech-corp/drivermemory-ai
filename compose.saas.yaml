@@ -1,0 +1,16 @@
+services:
+  api:
+    build: .
+    command: ["uvicorn", "drivermemory.saas_api:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    environment:
+      DRIVERMEMORY_DB_PATH: /app/data/drivermemory.sqlite3
+      DRIVERMEMORY_CONTROL_DB_PATH: /app/data/drivermemory-control.sqlite3
+      DRIVERMEMORY_API_KEY_PEPPER: ${DRIVERMEMORY_API_KEY_PEPPER:?set DRIVERMEMORY_API_KEY_PEPPER}
+      DRIVERMEMORY_VEHICLE_HASH_SALT: ${DRIVERMEMORY_VEHICLE_HASH_SALT:?set DRIVERMEMORY_VEHICLE_HASH_SALT}
+      DRIVERMEMORY_REQUIRE_INGEST_CONSENT: "true"
+      DRIVERMEMORY_ENABLE_DEMO: "false"
+      DRIVERMEMORY_CORS_ORIGINS: https://drivermemory.com,https://www.drivermemory.com
+    volumes:
+      - ./data:/app/data
