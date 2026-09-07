@@ -1,31 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "cp app/index.html web/saas.html && cp app/app.js web/saas-app.js && cp app/styles.css web/saas-styles.css && cp app/brand/drivermemory-logo.svg web/saas-logo.svg",
   "outputDirectory": "web",
   "cleanUrls": true,
   "trailingSlash": false,
-  "rewrites": [
-    {
-      "source": "/styles.css",
-      "has": [{ "type": "host", "value": "app.drivermemory.com" }],
-      "destination": "/saas-styles.css"
-    },
-    {
-      "source": "/app.js",
-      "has": [{ "type": "host", "value": "app.drivermemory.com" }],
-      "destination": "/saas-app.js"
-    },
-    {
-      "source": "/brand/drivermemory-logo.svg",
-      "has": [{ "type": "host", "value": "app.drivermemory.com" }],
-      "destination": "/saas-logo.svg"
-    },
-    {
-      "source": "/:path*",
-      "has": [{ "type": "host", "value": "app.drivermemory.com" }],
-      "destination": "/saas"
-    }
-  ],
   "headers": [
     {
       "source": "/(.*)",
