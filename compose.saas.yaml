@@ -1,16 +1,36 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: drivermemory
+      POSTGRES_USER: drivermemory
+      POSTGRES_PASSWORD: ${DRIVERMEMORY_POSTGRES_PASSWORD:?set DRIVERMEMORY_POSTGRES_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U drivermemory -d drivermemory"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - drivermemory-postgres:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+
   api:
     build: .
+    restart: unless-stopped
     command: ["uvicorn", "drivermemory.saas_api:app", "--host", "0.0.0.0", "--port", "8000"]
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8000:8000"
     environment:
-      DRIVERMEMORY_DB_PATH: /app/data/drivermemory.sqlite3
-      DRIVERMEMORY_CONTROL_DB_PATH: /app/data/drivermemory-control.sqlite3
+      DRIVERMEMORY_DATABASE_URL: postgresql://drivermemory:${DRIVERMEMORY_POSTGRES_PASSWORD}@postgres:5432/drivermemory
       DRIVERMEMORY_API_KEY_PEPPER: ${DRIVERMEMORY_API_KEY_PEPPER:?set DRIVERMEMORY_API_KEY_PEPPER}
       DRIVERMEMORY_VEHICLE_HASH_SALT: ${DRIVERMEMORY_VEHICLE_HASH_SALT:?set DRIVERMEMORY_VEHICLE_HASH_SALT}
       DRIVERMEMORY_REQUIRE_INGEST_CONSENT: "true"
       DRIVERMEMORY_ENABLE_DEMO: "false"
-      DRIVERMEMORY_CORS_ORIGINS: https://drivermemory.com,https://www.drivermemory.com
-    volumes:
-      - ./data:/app/data
+      DRIVERMEMORY_CORS_ORIGINS: http://localhost:3000,http://localhost:5173,https://app.drivermemory.com,https://drivermemory.com,https://www.drivermemory.com
+
+volumes:
+  drivermemory-postgres:

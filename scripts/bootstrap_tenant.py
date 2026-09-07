@@ -13,6 +13,15 @@ if str(SRC) not in sys.path:
 from drivermemory.tenancy import TenantStore
 
 
+def _store(pepper: str):
+    database_url = os.getenv("DRIVERMEMORY_DATABASE_URL", "").strip()
+    if database_url:
+        from drivermemory.postgres import PostgresTenantStore
+        return PostgresTenantStore(database_url, key_pepper=pepper)
+    db_path = Path(os.getenv("DRIVERMEMORY_CONTROL_DB_PATH", "data/drivermemory-control.sqlite3"))
+    return TenantStore(db_path, key_pepper=pepper)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Create a DriverMemory SaaS tenant and initial admin API key")
     parser.add_argument("--slug", required=True)
@@ -25,8 +34,7 @@ def main() -> None:
     if not pepper:
         raise SystemExit("DRIVERMEMORY_API_KEY_PEPPER must be set")
 
-    db_path = Path(os.getenv("DRIVERMEMORY_CONTROL_DB_PATH", "data/drivermemory-control.sqlite3"))
-    store = TenantStore(db_path, key_pepper=pepper)
+    store = _store(pepper)
     existing = store.get_tenant_by_slug(args.slug)
     tenant = existing or store.create_tenant(slug=args.slug, name=args.name, plan=args.plan)
     issued = store.issue_api_key(tenant.tenant_id, name=args.key_name, scopes=["*"])
