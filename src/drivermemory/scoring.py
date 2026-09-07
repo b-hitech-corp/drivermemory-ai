@@ -1,63 +1,51 @@
 from __future__ import annotations
 
 from collections import Counter
-from statistics import mean
 
+from .behavior import DriverBehaviorAgent
 from .models import DriverBehaviorProfile, Metric, TelemetrySample
 
 
-def _clamp01(value: float) -> float:
-    return max(0.0, min(1.0, value))
+def build_profile(
+    driver_id: str,
+    samples: list[TelemetrySample],
+    behavior_agent: DriverBehaviorAgent | None = None,
+) -> DriverBehaviorProfile:
+    """Build the compatibility profile from the explainable behavior agent."""
 
+    agent = behavior_agent or DriverBehaviorAgent()
+    analysis = agent.analyze(driver_id, samples)
+    contexts = Counter(f"{sample.road_context}:{sample.weather_context}" for sample in samples)
+    modes = Counter(sample.driving_mode for sample in samples)
 
-def _confidence(sample_count: int, target: int = 500) -> float:
-    return _clamp01(sample_count / target)
-
-
-def _assertiveness_from_positive_accel(samples: list[TelemetrySample]) -> float:
-    vals = [s.longitudinal_accel_mps2 for s in samples if s.longitudinal_accel_mps2 > 0.1]
-    if not vals:
-        return 0.0
-    # MVP normalization only; replace with cohort/context calibration before production use.
-    return _clamp01(mean(vals) / 3.0)
-
-
-def _braking_assertiveness(samples: list[TelemetrySample]) -> float:
-    vals = [abs(s.longitudinal_accel_mps2) for s in samples if s.longitudinal_accel_mps2 < -0.1]
-    if not vals:
-        return 0.0
-    return _clamp01(mean(vals) / 4.0)
-
-
-def _smoothness(samples: list[TelemetrySample], axis: str, scale: float) -> float:
-    if not samples:
-        return 0.0
-    vals = [abs(getattr(s, axis)) for s in samples]
-    return _clamp01(1.0 - mean(vals) / scale)
-
-
-def build_profile(driver_id: str, samples: list[TelemetrySample]) -> DriverBehaviorProfile:
-    n = len(samples)
-    contexts = Counter(f"{s.road_context}:{s.weather_context}" for s in samples)
-    modes = Counter(s.driving_mode for s in samples)
-    conf = _confidence(n)
+    if analysis.coverage.eligible_human_samples:
+        values = dict(zip(analysis.embedding.dimension_names, analysis.embedding.vector))
+        overall_samples = analysis.coverage.eligible_human_samples
+        overall_conf = analysis.overall_confidence
+        acceleration = Metric(value=values["acceleration_assertiveness"], confidence=overall_conf, samples=overall_samples)
+        braking = Metric(value=values["braking_assertiveness"], confidence=overall_conf, samples=overall_samples)
+        longitudinal = Metric(value=values["longitudinal_smoothness"], confidence=overall_conf, samples=overall_samples)
+        lateral = Metric(value=values["lateral_smoothness"], confidence=overall_conf, samples=overall_samples)
+    else:
+        acceleration = Metric(value=0.0, confidence=0.0, samples=0)
+        braking = Metric(value=0.0, confidence=0.0, samples=0)
+        longitudinal = Metric(value=0.5, confidence=0.0, samples=0)
+        lateral = Metric(value=0.5, confidence=0.0, samples=0)
 
     return DriverBehaviorProfile(
         driver_id=driver_id,
-        acceleration_assertiveness=Metric(
-            value=_assertiveness_from_positive_accel(samples), confidence=conf, samples=n
-        ),
-        braking_assertiveness=Metric(
-            value=_braking_assertiveness(samples), confidence=conf, samples=n
-        ),
-        longitudinal_smoothness=Metric(
-            value=_smoothness(samples, "longitudinal_accel_mps2", 4.0), confidence=conf, samples=n
-        ),
-        lateral_smoothness=Metric(
-            value=_smoothness(samples, "lateral_accel_mps2", 3.0), confidence=conf, samples=n
-        ),
+        acceleration_assertiveness=acceleration,
+        braking_assertiveness=braking,
+        longitudinal_smoothness=longitudinal,
+        lateral_smoothness=lateral,
         observed_contexts=dict(contexts),
         observed_driving_modes=dict(modes),
-        verified_samples=n,
-        ready_for_personalization=n >= 100,
+        verified_samples=len(samples),
+        ready_for_personalization=(
+            analysis.coverage.eligible_human_samples >= 100 and analysis.overall_confidence >= 0.1
+        ),
+        behavioral_embedding=analysis.embedding,
+        context_profiles=analysis.contexts,
+        coverage=analysis.coverage,
+        data_gaps=analysis.data_gaps,
     )

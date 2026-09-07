@@ -18,28 +18,24 @@ DriverMemory is a data and personalization layer, not a replacement autonomous-d
 
 DriverMemory consumes domain-neutral primitives from `src/bhitech_core/`: consent grants, trust gating, pseudonymous identity, immutable audit, and advisory-agent contracts. This follows the reusable platform pattern established in MineLogX while leaving mining-specific schemas/KPIs behind.
 
-## Current implementation
+## Implementation status
 
 - Durable SQLite telemetry persistence behind a `TelemetryStore` interface.
 - Canonical telemetry event schema v0.2 with provenance and explicit driving-mode attribution.
 - Authorized Tesla Fleet Telemetry normalization endpoint.
-- Namespaced salted vehicle-identifier hashing through `bhitech_core.identity`.
+- Namespaced salted vehicle-identifier hashing before storage via `bhitech_core.identity`.
 - Purpose-scoped consent grants and revocation.
 - Raw/quarantine/approved trust-gate contract before learning.
 - Append-only audit events protected from update/delete at the database layer.
+- Explainable Driver Behavior Agent with context segmentation, confidence/coverage, and embedding `dm-behavior-8-v0.1`.
+- Strict human-driving attribution: ADS, driver-assist, and unknown samples do not train the human embedding.
 - No actuation path.
 
-## MVP services
+## Driver learning model
 
-- Identity and consent service
-- Telemetry ingestion gateway
-- Normalization/event pipeline
-- Feature store
-- Driver profile/embedding service
-- Confidence and coverage service
-- Insurance feature API
-- OEM personalization API
-- Audit and revocation service
+The first implemented learning layer is `DriverBehaviorAgent` v0.1. It segments approved human telemetry by road/weather context and produces eight deterministic normalized behavior dimensions plus confidence, coverage, and data gaps. See `driver-behavior-agent.md`.
+
+This is the foundation for the production objective: learn `context -> driver decision -> outcome`, not simple averages. Future context enrichment should add traffic state, maneuver class, time-of-day, road geometry, following distance, and other signals as they become available.
 
 ## Safety architecture
 
@@ -48,3 +44,7 @@ DriverMemory consumes domain-neutral primitives from `src/bhitech_core/`: consen
 - Unsafe learned habits are never copied as required behavior.
 - OEM/legal constraints override user preference.
 - Human-driven exposure and autonomous-system exposure are separately attributed for insurance analytics.
+
+## Data ownership
+
+Raw telemetry should be segregated from portable derived features. The user should be able to revoke an integration, export the portable profile, delete eligible raw history, and grant time-bounded scopes to insurers/OEMs.
