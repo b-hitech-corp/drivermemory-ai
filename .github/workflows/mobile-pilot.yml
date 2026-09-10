@@ -1,0 +1,43 @@
+name: Phone-first pilot
+on:
+  pull_request:
+    paths: ['mobile/**', 'scripts/*mobile*', 'tests/test_mobile*', '.github/workflows/mobile-pilot.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  logic-and-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: node --test mobile/tests/*.test.mjs
+      - run: python -m unittest discover -s tests -p test_mobile_import.py -v
+      - run: pip install -e '.[dev]'
+      - run: python -m pytest -q tests/test_mobile_contract.py
+  native-bundles:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: npm install
+        working-directory: mobile
+      - run: npx expo install --check
+        working-directory: mobile
+      - run: npm run bundle:ios && npm run bundle:android
+        working-directory: mobile
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: node mobile/build-companion.mjs
+      - run: pip install playwright && python -m playwright install --with-deps chromium
+      - run: python scripts/verify_mobile_companion.py

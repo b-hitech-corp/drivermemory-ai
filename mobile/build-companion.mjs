@@ -1,0 +1,10 @@
+import { mkdir, copyFile, readdir, rm } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { join, dirname } from 'node:path';
+const base = dirname(fileURLToPath(import.meta.url)), out = join(base, 'dist-companion');
+await rm(out, { recursive: true, force: true });
+for (const dir of ['companion', 'src']) await mkdir(join(out, dir), { recursive: true });
+for (const file of await readdir(join(base, 'companion'))) await copyFile(join(base, 'companion', file), join(out, 'companion', file));
+await copyFile(join(base, 'src/core.mjs'), join(out, 'src/core.mjs'));
+await copyFile(join(base, 'companion/index.html'), join(out, 'index.html'));
+console.log('Built dependency-free companion in mobile/dist-companion');
