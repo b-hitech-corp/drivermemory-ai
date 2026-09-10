@@ -2,9 +2,10 @@
 
 **Love the drive. Keep your identity.**
 
-This adds iPhone/Android app source, a working local browser companion, and an
-operator-controlled bridge into the existing DriverMemory ingestion/Behavior
-Agent. It does not replace the tenant console under `app/`.
+This adds iPhone/Android app source, a working local browser companion, and two
+reviewed paths into the existing DriverMemory ingestion/Behavior Agent: the
+operator-controlled JSON bridge and an explicit short-lived driver-scoped API
+sync. It does not replace the tenant console under `app/`.
 
 ## Try the browser companion (no npm dependencies)
 
@@ -17,11 +18,13 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory mobile/dist-companion
 
 Open `http://127.0.0.1:8080`. Select **Explore synthetic demo**, export a passport,
 or open a JSON trip exported by the phone app. Data stays in browser memory;
-there is no upload endpoint, analytics, or persistent browser storage.
+the browser companion has no upload endpoint, analytics, or persistent browser
+storage.
 
 For Vercel, use a separate project with Root Directory `mobile` and Framework
 Preset `Other`. `mobile/vercel.json` builds only the static companion. No API
-key or environment variable is needed. This change does not deploy it for you.
+key or environment variable is needed for the companion. This change does not
+deploy it for you.
 
 ## Run the phone app
 
@@ -48,12 +51,56 @@ confirm that you are the driver. Motion alone only suggests a possible trip.
 Enable the optional road camera before starting. It records one silent clip,
 up to 30 seconds or 20 MB, not continuous dashcam footage. Stop when safe;
 backgrounding the app stops capture. Review and manually tag a light only
-while parked. Export your latest trip before replacing it with a new one.
+while parked. Export or explicitly sync your latest trip before replacing it
+with a new one.
 
-## Existing backend integration
+## Direct driver-scoped API sync
 
-The app contains no tenant-wide API key and does not automatically upload.
-An operator explicitly imports an approved trip:
+The app never contains a tenant-wide API key and never uploads automatically.
+After a trip is complete and reviewed while parked, the driver can explicitly
+sync the latest trip to:
+
+```text
+POST /v1/drivers/{driver_id}/phone-trip/telemetry
+```
+
+The setup card accepts three in-memory values:
+
+- the HTTPS DriverMemory API origin;
+- the external driver ID;
+- a short-lived `dm_driver_...` credential issued by the tenant API.
+
+The credential is not written to app storage and is cleared when the app
+backgrounds or exits. HTTP origins, URL credentials, URL paths/queries, invalid
+driver IDs, and tenant-wide `dm_live_...` keys are rejected by the mobile
+client. A 401 clears the credential and requires pairing again.
+
+Before upload, the client passes the trip through the same explicit export
+allowlist used for manual sharing. Local clip URIs, route coordinates, and
+unexpected fields are excluded. The server independently validates the phone
+trip, rejects synthetic/demo uploads, derives canonical GNSS motion evidence,
+and requires an active server-side `telemetry_ingest` consent. Raw phone IMU
+axes are not treated as vehicle-frame evidence.
+
+Set a non-secret default API origin at build time if useful:
+
+```bash
+EXPO_PUBLIC_DRIVERMEMORY_API_URL=https://your-api.example npx expo start
+```
+
+Do not put a credential in an `EXPO_PUBLIC_...` variable. Expo public variables
+are part of the client bundle.
+
+The current pilot intentionally does **not** persist the short-lived credential
+until encrypted native credential storage is added and release-validated.
+Likewise, deleting local data does not yet delete previously synced server
+telemetry. Review driver/passenger attribution before syncing; server-side
+deletion is still a production release gate.
+
+## Operator-controlled import remains available
+
+For supervised review or offline transfer, an operator can still explicitly
+import an approved trip:
 
 ```bash
 python scripts/import_mobile_trip.py phone-trip.json --output canonical-batch.json
@@ -63,9 +110,10 @@ For the synthetic browser example, add `--allow-demo`. Synthetic batches are
 kept local and forced to `driving_mode=unknown`; the importer refuses demo
 uploads. Passenger/unconfirmed trips produce no eligible canonical samples.
 
-To upload real approved data, first configure the existing tenant SaaS API
-with ingestion consent enforcement and an active ingest consent for the
-correct driver. Keep the operator's scoped credential outside source control:
+To upload real approved data through the operator path, first configure the
+existing tenant SaaS API with ingestion consent enforcement and an active
+ingest consent for the correct driver. Keep the operator's scoped credential
+outside source control:
 
 ```bash
 export DRIVERMEMORY_OPERATOR_API_KEY='your-scoped-operator-key'
@@ -91,15 +139,16 @@ python -m playwright install chromium
 python scripts/verify_mobile_companion.py
 ```
 
-The implementation run passed **32 JavaScript tests, 18 Python tests, and
-10 offline Chromium checks**, including JSON download/import, passenger
-exclusion, malformed imports, and a 390px layout. HTTP navigation was blocked
-in the authoring environment, so browser checks inlined the actual HTML/CSS/JS
-sources without a network request. The static build succeeded.
+The JavaScript suite covers capture/session behavior, privacy/export behavior,
+release inputs, and the new API-client boundary: HTTPS-only endpoints,
+credential/driver validation, sanitized request bodies, safe retry semantics,
+401 handling, and profile reads. Backend tests separately cover server-side
+phone normalization, consent enforcement, driver isolation, scope checks,
+idempotent retries, demo rejection, and poor-GNSS exclusion.
 
 Native dependency installation, bundling, signing, real sensor/camera behavior,
-and live backend upload were **not executed** in that environment. CI contains
-separate native-bundle and backend-contract jobs to verify in a networked
-runner; a JavaScript bundle is still not a signed or hardware-tested app.
+and live backend sync still require the release pipeline and physical-device
+validation. A JavaScript bundle is not a signed or hardware-tested app.
 
-See `../docs/mobile-mvp.md` for measurement limits and release gates.
+See `../docs/mobile-mvp.md` and `../docs/mobile-release-gate.md` for measurement
+limits and release gates.
