@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "DriverMemory AI",
+    "slug": "drivermemory-ai",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "bundleIdentifier": "com.drivermemory.pilot",
+      "supportsTablet": false,
+      "infoPlist": { "UIFileSharingEnabled": false, "LSSupportsOpeningDocumentsInPlace": false }
+    },
+    "android": {
+      "package": "com.drivermemory.pilot",
+      "allowBackup": false,
+      "blockedPermissions": ["android.permission.RECORD_AUDIO", "android.permission.ACCESS_BACKGROUND_LOCATION"]
+    },
+    "plugins": [
+      ["expo-sensors", { "motionPermission": "DriverMemory uses phone motion to suggest possible trips only while you enable detection." }],
+      ["expo-location", { "locationWhenInUsePermission": "DriverMemory uses speed and heading for your optional driving profile. This pilot does not save route coordinates.", "isIosBackgroundLocationEnabled": false, "isAndroidBackgroundLocationEnabled": false, "isAndroidForegroundServiceEnabled": false }],
+      ["expo-camera", { "cameraPermission": "Optional: capture one silent road-facing clip for your own parked review.", "microphonePermission": false, "recordAudioAndroid": false, "barcodeScannerEnabled": false }],
+      ["expo-video", { "supportsBackgroundPlayback": false, "supportsPictureInPicture": false }]
+    ]
+  }
+}

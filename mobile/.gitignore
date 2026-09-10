@@ -1,0 +1,13 @@
+node_modules/
+.expo/
+dist-ios/
+dist-android/
+android/
+ios/
+*.jks
+*.p8
+*.p12
+.env
+
+dist-companion/
+.qa/
