@@ -16,6 +16,13 @@ from bhitech_core.consent import SQLiteConsentStore
 
 from .api import create_app
 from .auth import AuthStore, AuthenticationError, IssuedInvitation, PostgresAuthStore, SessionPrincipal, UserRole
+from .driver_credentials import (
+    DriverCredential,
+    DriverCredentialAuthenticationError,
+    DriverCredentialPrincipal,
+    DriverCredentialStore,
+    IssuedDriverCredential,
+)
 from .scoring import build_profile
 from .store import SQLiteTelemetryStore
 from .tenant_ids import scoped_driver_id
@@ -28,6 +35,13 @@ PUBLIC_AUTH_PATHS = {"/v1/auth/register", "/v1/auth/login", "/v1/auth/invitation
 class TenantApiKeyCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=80)
     scopes: list[str] = Field(default_factory=lambda: ["telemetry:write", "profile:read", "consent:read", "consent:write", "audit:read", "tenant:read"])
+
+
+class DriverCredentialCreateRequest(BaseModel):
+    driver_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+    name: str = Field(default="mobile-device", min_length=1, max_length=80)
+    scopes: list[str] = Field(default_factory=lambda: ["telemetry:write", "profile:read", "consent:read", "consent:write"])
+    ttl_minutes: int = Field(default=15, ge=5, le=24 * 60)
 
 
 class RegisterRequest(BaseModel):
@@ -86,7 +100,7 @@ def _required_scope(method: str, path: str) -> str | None:
         return "tenant:read"
     if path == "/v1/tenant/drivers":
         return "profile:read"
-    if path.startswith("/v1/tenant/api-keys"):
+    if path.startswith("/v1/tenant/api-keys") or path.startswith("/v1/tenant/driver-credentials"):
         return "tenant:admin"
     if path.startswith("/v1/tenant/members") or path.startswith("/v1/tenant/invitations"):
         return "members:read" if method == "GET" else "members:write"
@@ -128,23 +142,31 @@ def _rewrite_value(value, internal_id: str, external_id: str):
 
 
 class TenantIsolationMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, tenant_store, auth_store) -> None:
+    def __init__(self, app, tenant_store, auth_store, driver_credential_store) -> None:
         super().__init__(app)
         self.tenant_store = tenant_store
         self.auth_store = auth_store
+        self.driver_credential_store = driver_credential_store
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
         if request.method == "OPTIONS" or not path.startswith("/v1/") or path in PUBLIC_AUTH_PATHS:
             return await call_next(request)
 
-        principal: TenantPrincipal | SessionPrincipal
+        principal: TenantPrincipal | SessionPrincipal | DriverCredentialPrincipal
         authorization = request.headers.get("authorization", "")
         if authorization.lower().startswith("bearer "):
-            try:
-                principal = self.tenant_store.authenticate(authorization.split(" ", 1)[1].strip())
-            except TenantAuthenticationError as exc:
-                return Response(json.dumps({"detail": str(exc)}), status_code=401, media_type="application/json")
+            bearer = authorization.split(" ", 1)[1].strip()
+            if bearer.startswith("dm_driver_"):
+                try:
+                    principal = self.driver_credential_store.authenticate(bearer)
+                except DriverCredentialAuthenticationError as exc:
+                    return Response(json.dumps({"detail": str(exc)}), status_code=401, media_type="application/json")
+            else:
+                try:
+                    principal = self.tenant_store.authenticate(bearer)
+                except TenantAuthenticationError as exc:
+                    return Response(json.dumps({"detail": str(exc)}), status_code=401, media_type="application/json")
         else:
             token = request.cookies.get(SESSION_COOKIE)
             if not token:
@@ -162,8 +184,16 @@ class TenantIsolationMiddleware(BaseHTTPMiddleware):
             return Response(json.dumps({"detail": f"Missing scope: {scope}"}), status_code=403, media_type="application/json")
 
         assert principal.tenant_id is not None
-        request.state.tenant_principal = principal
         rewritten_path, external_id, internal_id = _rewrite_driver_path(path, principal.tenant_id)
+        if isinstance(principal, DriverCredentialPrincipal):
+            if not path.startswith("/v1/drivers/") or external_id != principal.driver_id:
+                return Response(
+                    json.dumps({"detail": "Driver credential is restricted to its bound driver"}),
+                    status_code=403,
+                    media_type="application/json",
+                )
+
+        request.state.tenant_principal = principal
         request.scope["path"] = rewritten_path
         request.scope["raw_path"] = rewritten_path.encode()
 
@@ -212,8 +242,26 @@ def _build_stores():
     database_url = os.getenv("DRIVERMEMORY_DATABASE_URL", "").strip()
     if database_url:
         from .postgres import PostgresAuditStore, PostgresConsentStore, PostgresTelemetryStore, PostgresTenantStore
-        return PostgresTenantStore(database_url, key_pepper=pepper), PostgresTelemetryStore(database_url), PostgresConsentStore(database_url), PostgresAuditStore(database_url), PostgresAuthStore(database_url, session_pepper=session_pepper), "postgresql"
-    return TenantStore(control_db, key_pepper=pepper), SQLiteTelemetryStore(), SQLiteConsentStore(control_db), SQLiteAuditStore(control_db), AuthStore(control_db, session_pepper=session_pepper), "sqlite"
+        tenants = PostgresTenantStore(database_url, key_pepper=pepper)
+        return (
+            tenants,
+            PostgresTelemetryStore(database_url),
+            PostgresConsentStore(database_url),
+            PostgresAuditStore(database_url),
+            PostgresAuthStore(database_url, session_pepper=session_pepper),
+            DriverCredentialStore(control_db, key_pepper=pepper, database_url=database_url),
+            "postgresql",
+        )
+    tenants = TenantStore(control_db, key_pepper=pepper)
+    return (
+        tenants,
+        SQLiteTelemetryStore(),
+        SQLiteConsentStore(control_db),
+        SQLiteAuditStore(control_db),
+        AuthStore(control_db, session_pepper=session_pepper),
+        DriverCredentialStore(control_db, key_pepper=pepper),
+        "sqlite",
+    )
 
 
 def _set_session_cookie(response: FastAPIResponse, token: str) -> None:
@@ -222,11 +270,16 @@ def _set_session_cookie(response: FastAPIResponse, token: str) -> None:
 
 
 def create_saas_app():
-    tenants, telemetry, consents, audits, auth, storage_name = _build_stores()
+    tenants, telemetry, consents, audits, auth, driver_credentials, storage_name = _build_stores()
     app = create_app(telemetry_store=telemetry, consent_store=consents, audit_store=audits)
     app.title = "DriverMemory AI SaaS"
-    app.version = "0.8.0"
-    app.add_middleware(TenantIsolationMiddleware, tenant_store=tenants, auth_store=auth)
+    app.version = "0.9.0"
+    app.add_middleware(
+        TenantIsolationMiddleware,
+        tenant_store=tenants,
+        auth_store=auth,
+        driver_credential_store=driver_credentials,
+    )
 
     def _principal(request: Request):
         principal = getattr(request.state, "tenant_principal", None)
@@ -370,6 +423,35 @@ def create_saas_app():
         revoked = tenants.revoke_api_key(_principal(request).tenant_id, key_id)
         if revoked is None:
             raise HTTPException(404, "API key not found")
+        return revoked
+
+    @app.get("/v1/tenant/driver-credentials", response_model=list[DriverCredential])
+    def list_driver_credentials(request: Request):
+        return driver_credentials.list_for_tenant(_principal(request).tenant_id)
+
+    @app.post("/v1/tenant/driver-credentials", response_model=IssuedDriverCredential)
+    def issue_driver_credential(request: Request, body: DriverCredentialCreateRequest):
+        principal = _principal(request)
+        if "*" not in principal.scopes:
+            escalated = [scope for scope in body.scopes if scope not in principal.scopes]
+            if escalated:
+                raise HTTPException(403, "Cannot grant scopes not held by current principal")
+        try:
+            return driver_credentials.issue(
+                principal.tenant_id,
+                driver_id=body.driver_id,
+                name=body.name,
+                scopes=body.scopes,
+                ttl_minutes=body.ttl_minutes,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.delete("/v1/tenant/driver-credentials/{credential_id}", response_model=DriverCredential)
+    def revoke_driver_credential(credential_id: UUID, request: Request):
+        revoked = driver_credentials.revoke(_principal(request).tenant_id, credential_id)
+        if revoked is None:
+            raise HTTPException(404, "Driver credential not found")
         return revoked
 
     return app
