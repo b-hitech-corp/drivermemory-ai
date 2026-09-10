@@ -40,7 +40,7 @@ class TenantApiKeyCreateRequest(BaseModel):
 class DriverCredentialCreateRequest(BaseModel):
     driver_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
     name: str = Field(default="mobile-device", min_length=1, max_length=80)
-    scopes: list[str] = Field(default_factory=lambda: ["telemetry:write", "profile:read", "consent:read", "consent:write"])
+    scopes: list[str] = Field(default_factory=lambda: ["telemetry:write", "profile:read", "consent:read"])
     ttl_minutes: int = Field(default=15, ge=5, le=24 * 60)
 
 
