@@ -19,7 +19,6 @@ DRIVER_CREDENTIAL_SCOPES = {
     "telemetry:write",
     "profile:read",
     "consent:read",
-    "consent:write",
 }
 _DRIVER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
