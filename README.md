@@ -10,6 +10,7 @@ DriverMemory AI is a portable, driver-owned behavioral profile layer for mobilit
 - Separates human driving from ADS and driver-assist exposure.
 - Provides consent, trust validation, pseudonymous identity, and immutable audit primitives.
 - Exposes a tenant-aware SaaS API with scoped machine credentials.
+- Issues revocable, short-lived credentials bound to a single driver for mobile/API sync without shipping tenant-admin secrets in the app.
 - Supports PostgreSQL tenant storage with explicit tenant IDs and row-level security for telemetry and audit data.
 - Includes a Tesla Fleet API adapter boundary for authorized public telemetry integration.
 - Keeps autonomous-vehicle actuation outside DriverMemory; OEM safety systems remain authoritative.
@@ -56,8 +57,11 @@ Tenant administration and dashboard endpoints:
 - `GET /v1/tenant/api-keys`
 - `POST /v1/tenant/api-keys`
 - `DELETE /v1/tenant/api-keys/{key_id}`
+- `GET /v1/tenant/driver-credentials`
+- `POST /v1/tenant/driver-credentials`
+- `DELETE /v1/tenant/driver-credentials/{credential_id}`
 
-Driver endpoints remain available behind tenant authentication:
+Driver endpoints remain available behind tenant or driver-scoped authentication:
 
 - `POST /v1/drivers/{driver_id}/consents`
 - `GET /v1/drivers/{driver_id}/consents`
@@ -68,13 +72,30 @@ Driver endpoints remain available behind tenant authentication:
 - `GET /v1/drivers/{driver_id}/profile`
 - `GET /v1/drivers/{driver_id}/audit`
 
-Tenant clients authenticate with:
+Tenant machine clients authenticate with:
 
 ```text
 Authorization: Bearer dm_live_<prefix>.<secret>
 ```
 
-DriverMemory stores only an HMAC digest of the API-key secret.
+A tenant administrator can issue a limited mobile credential for one external driver ID. Driver credentials expire after 5 minutes to 24 hours, default to 15 minutes, cannot receive tenant-admin or audit scopes, and are rejected for any other driver or non-driver route:
+
+```text
+POST /v1/tenant/driver-credentials
+{
+  "driver_id": "driver-123",
+  "name": "iPhone pilot",
+  "ttl_minutes": 15
+}
+```
+
+The one-time response contains a token with this format:
+
+```text
+Authorization: Bearer dm_driver_<prefix>.<secret>
+```
+
+DriverMemory stores only keyed HMAC digests of tenant and driver credential secrets. The mobile app must not contain a long-lived tenant-admin key.
 
 ## Tenant console
 
@@ -94,4 +115,4 @@ This repository does not implement steering, throttle, or brake actuation. Any O
 
 ## Documentation
 
-See `docs/architecture.md`, `docs/platform-core.md`, `docs/driver-behavior-agent.md`, `docs/p0-data-foundation.md`, `docs/saas-tenancy.md`, and `docs/tesla-gap-analysis.md`.
+See `docs/architecture.md`, `docs/platform-core.md`, `docs/driver-behavior-agent.md`, `docs/p0-data-foundation.md`, `docs/saas-tenancy.md`, `docs/mobile-mvp.md`, and `docs/tesla-gap-analysis.md`.
