@@ -10,6 +10,20 @@ permissions:
   contents: read
 
 jobs:
+  console-auth:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check console JavaScript
+        run: node --check app/app.js
+      - name: Test account form and session handling
+        run: node --test app/tests/*.test.cjs
+
   test:
     runs-on: ubuntu-latest
     steps:
