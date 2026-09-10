@@ -24,5 +24,8 @@
     "react": "19.2.0",
     "react-native": "0.83.10"
   },
+  "devDependencies": {
+    "eas-cli": "23.2.0"
+  },
   "engines": { "node": ">=22.13.0" }
 }

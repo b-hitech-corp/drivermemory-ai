@@ -1,0 +1,84 @@
+name: Mobile internal preview
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full 40-character master commit approved for this build
+        required: true
+        type: string
+      platform:
+        description: Platforms to build
+        type: choice
+        options: [android, ios, all]
+        default: android
+      approve_internal_build:
+        description: Authorize internal EAS builds (may consume account build quota)
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: mobile-internal-preview
+  cancel-in-progress: false
+jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require master, explicit approval, and exact revision
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          APPROVED: ${{ inputs.approve_internal_build }}
+        shell: bash
+        run: |
+          test "$GITHUB_REF" = refs/heads/master
+          test "$APPROVED" = true
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+  checks:
+    needs: authorize
+    uses: ./.github/workflows/mobile-pilot.yml
+  build:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    # An administrator must CREATE this environment, restrict it to master,
+    # and configure required reviewers. YAML alone does not install that policy.
+    environment: mobile-preview
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '22' }
+      - name: Verify signing configuration before accessing credentials
+        run: node scripts/mobile-release-preflight.mjs --require-eas
+      - run: npm ci
+        working-directory: mobile
+      - run: git diff --exit-code
+      - name: Build and wait for completion (never submit to stores)
+        working-directory: mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          PLATFORM: ${{ inputs.platform }}
+          CI: '1'
+        shell: bash
+        run: |
+          test -n "$EXPO_TOKEN" || { echo 'EXPO_TOKEN is not configured in the mobile-preview environment.'; exit 1; }
+          ./node_modules/.bin/eas build --platform "$PLATFORM" --profile preview --non-interactive --freeze-credentials --wait --json > "$RUNNER_TEMP/eas-build-result.json"
+      - name: Reject incomplete or wrong-revision build results
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: node scripts/mobile-build-record.mjs "$RUNNER_TEMP/eas-build-result.json" "$GITHUB_SHA" "$PLATFORM" "$RUNNER_TEMP/mobile-preview-record.json"
+      - name: Upload sanitized build identities, not private install URLs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mobile-preview-record-${{ github.sha }}
+          path: ${{ runner.temp }}/mobile-preview-record.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Remove raw EAS response
+        if: always()
+        run: rm -f "$RUNNER_TEMP/eas-build-result.json"
