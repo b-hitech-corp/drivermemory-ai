@@ -11,6 +11,7 @@ DriverMemory AI is a portable, driver-owned behavioral profile layer for mobilit
 - Provides consent, trust validation, pseudonymous identity, and immutable audit primitives.
 - Exposes a tenant-aware SaaS API with scoped machine credentials.
 - Issues revocable, short-lived credentials bound to a single driver for mobile/API sync without shipping tenant-admin secrets in the app.
+- Accepts sanitized phone-trip exports and normalizes GNSS motion evidence on the server with deterministic retry-safe event IDs.
 - Supports PostgreSQL tenant storage with explicit tenant IDs and row-level security for telemetry and audit data.
 - Includes a Tesla Fleet API adapter boundary for authorized public telemetry integration.
 - Keeps autonomous-vehicle actuation outside DriverMemory; OEM safety systems remain authoritative.
@@ -67,6 +68,7 @@ Driver endpoints remain available behind tenant or driver-scoped authentication:
 - `GET /v1/drivers/{driver_id}/consents`
 - `DELETE /v1/drivers/{driver_id}/consents/{grant_id}`
 - `POST /v1/drivers/{driver_id}/telemetry`
+- `POST /v1/drivers/{driver_id}/phone-trip/telemetry`
 - `POST /v1/integrations/tesla/fleet-telemetry/{driver_id}`
 - `GET /v1/drivers/{driver_id}/behavior`
 - `GET /v1/drivers/{driver_id}/profile`
@@ -96,6 +98,20 @@ Authorization: Bearer dm_driver_<prefix>.<secret>
 ```
 
 The default driver credential scopes are `telemetry:write`, `profile:read`, and `consent:read`. Driver credentials cannot receive `consent:write`, tenant-admin, or audit scopes. An active `telemetry_ingest` consent for that driver must already exist before mobile telemetry is accepted.
+
+### Direct phone-trip sync
+
+The mobile sync endpoint accepts the app's sanitized `drivermemory.phone-trip/1` export directly:
+
+```text
+POST /v1/drivers/{driver_id}/phone-trip/telemetry
+Authorization: Bearer dm_driver_<prefix>.<secret>
+Content-Type: application/json
+```
+
+The server validates the phone-trip contract, rejects synthetic/demo uploads, requires self-attributed driver evidence, and derives canonical longitudinal/lateral motion only from usable GNSS speed, accuracy, course, and timing pairs. Phone IMU axes are not treated as vehicle-frame evidence. Clip metadata, video, annotations, coordinates, and raw phone axes are not persisted as canonical telemetry by this route.
+
+Canonical event IDs are deterministic UUID5 values derived from the trip ID and sample timestamp. The telemetry stores ignore primary-key conflicts, so retrying the same trip does not duplicate stored events. `accepted_samples` reports how many canonical samples passed trust validation in that request; `total_samples` is the stored count and is the field to use when checking retry idempotency.
 
 DriverMemory stores only keyed HMAC digests of tenant and driver credential secrets. The mobile app must not contain a long-lived tenant-admin key.
 
