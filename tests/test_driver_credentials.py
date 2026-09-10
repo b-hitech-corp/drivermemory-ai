@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
 from fastapi.testclient import TestClient
 
 
@@ -34,6 +37,23 @@ def _bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _issue(client: TestClient, csrf: str, *, driver_id: str = "driver-a", scopes=None):
+    body = {
+        "driver_id": driver_id,
+        "name": "iPhone pilot",
+        "ttl_minutes": 15,
+    }
+    if scopes is not None:
+        body["scopes"] = scopes
+    response = client.post(
+        "/v1/tenant/driver-credentials",
+        headers={"X-CSRF-Token": csrf},
+        json=body,
+    )
+    assert response.status_code == 200
+    return response.json()
+
+
 def test_short_lived_driver_credential_is_bound_to_one_driver(tmp_path, monkeypatch):
     client = TestClient(_app(tmp_path, monkeypatch))
     csrf = _register_owner(client)
@@ -45,17 +65,7 @@ def test_short_lived_driver_credential_is_bound_to_one_driver(tmp_path, monkeypa
     )
     assert grant.status_code == 200
 
-    issued = client.post(
-        "/v1/tenant/driver-credentials",
-        headers={"X-CSRF-Token": csrf},
-        json={
-            "driver_id": "driver-a",
-            "name": "iPhone pilot",
-            "ttl_minutes": 15,
-        },
-    )
-    assert issued.status_code == 200
-    credential = issued.json()
+    credential = _issue(client, csrf)
     token = credential["token"]
     assert token.startswith("dm_driver_")
     assert credential["driver_id"] == "driver-a"
@@ -130,19 +140,7 @@ def test_driver_credential_cannot_receive_privileged_or_consent_write_scopes(tmp
 def test_explicit_empty_driver_scopes_do_not_gain_default_access(tmp_path, monkeypatch):
     client = TestClient(_app(tmp_path, monkeypatch))
     csrf = _register_owner(client)
-
-    issued = client.post(
-        "/v1/tenant/driver-credentials",
-        headers={"X-CSRF-Token": csrf},
-        json={
-            "driver_id": "driver-a",
-            "name": "no-scope device",
-            "scopes": [],
-            "ttl_minutes": 15,
-        },
-    )
-    assert issued.status_code == 200
-    credential = issued.json()
+    credential = _issue(client, csrf, scopes=[])
     assert credential["scopes"] == []
     token = credential["token"]
 
@@ -152,3 +150,30 @@ def test_explicit_empty_driver_scopes_do_not_gain_default_access(tmp_path, monke
         headers=_bearer(token),
         json={"samples": [{"speed_mps": 1, "longitudinal_accel_mps2": 0, "lateral_accel_mps2": 0}]},
     ).status_code == 403
+
+
+def test_driver_credential_does_not_bypass_ingest_consent(tmp_path, monkeypatch):
+    client = TestClient(_app(tmp_path, monkeypatch))
+    csrf = _register_owner(client)
+    token = _issue(client, csrf)["token"]
+
+    denied = client.post(
+        "/v1/drivers/driver-a/telemetry",
+        headers=_bearer(token),
+        json={"samples": [{"speed_mps": 8, "longitudinal_accel_mps2": 0.1, "lateral_accel_mps2": 0.1}]},
+    )
+    assert denied.status_code == 403
+
+
+def test_expired_driver_credential_is_rejected(tmp_path, monkeypatch):
+    client = TestClient(_app(tmp_path, monkeypatch))
+    csrf = _register_owner(client)
+    token = _issue(client, csrf)["token"]
+
+    expired_at = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    with sqlite3.connect(tmp_path / "control.sqlite3") as conn:
+        conn.execute("UPDATE driver_credentials SET expires_at = ?", (expired_at,))
+
+    response = client.get("/v1/drivers/driver-a/profile", headers=_bearer(token))
+    assert response.status_code == 401
+    assert "expired" in response.json()["detail"].lower()
