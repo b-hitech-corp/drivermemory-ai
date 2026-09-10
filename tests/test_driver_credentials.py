@@ -119,3 +119,30 @@ def test_driver_credential_cannot_receive_tenant_or_audit_scopes(tmp_path, monke
     )
     assert response.status_code == 400
     assert "cannot grant scopes" in response.json()["detail"].lower()
+
+
+def test_explicit_empty_driver_scopes_do_not_gain_default_access(tmp_path, monkeypatch):
+    client = TestClient(_app(tmp_path, monkeypatch))
+    csrf = _register_owner(client)
+
+    issued = client.post(
+        "/v1/tenant/driver-credentials",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "driver_id": "driver-a",
+            "name": "no-scope device",
+            "scopes": [],
+            "ttl_minutes": 15,
+        },
+    )
+    assert issued.status_code == 200
+    credential = issued.json()
+    assert credential["scopes"] == []
+    token = credential["token"]
+
+    assert client.get("/v1/drivers/driver-a/profile", headers=_bearer(token)).status_code == 403
+    assert client.post(
+        "/v1/drivers/driver-a/consents",
+        headers=_bearer(token),
+        json={"purpose": "telemetry_ingest", "grantee": "drivermemory"},
+    ).status_code == 403
