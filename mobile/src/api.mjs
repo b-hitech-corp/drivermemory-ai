@@ -37,6 +37,26 @@ export function validateDriverCredential(value) {
   return token;
 }
 
+export function phoneTripSyncPayload(trip) {
+  const exported = exportableTrip(trip);
+  return {
+    schema: exported.schema,
+    trip_id: exported.trip_id,
+    demo: exported.demo,
+    role: exported.role,
+    driving_mode: exported.driving_mode,
+    started_at_ms: exported.started_at_ms,
+    ended_at_ms: exported.ended_at_ms,
+    consent: exported.consent,
+    samples: exported.samples.map(sample => ({
+      t_ms: sample.t_ms,
+      speed_mps: sample.speed_mps,
+      accuracy_m: sample.accuracy_m,
+      heading_deg: sample.heading_deg,
+    })),
+  };
+}
+
 function endpoint(apiOrigin, driverId, suffix) {
   const origin = normalizeApiOrigin(apiOrigin);
   const externalId = validateDriverId(driverId);
@@ -90,8 +110,7 @@ async function requestJson(url, { token, method = 'GET', body, fetchImpl = globa
 
 export async function syncPhoneTrip({ apiOrigin, driverId, token, trip, fetchImpl, signal }) {
   const url = endpoint(apiOrigin, driverId, '/phone-trip/telemetry');
-  const sanitized = exportableTrip(trip);
-  return requestJson(url, { token, method: 'POST', body: sanitized, fetchImpl, signal });
+  return requestJson(url, { token, method: 'POST', body: phoneTripSyncPayload(trip), fetchImpl, signal });
 }
 
 export async function fetchDriverProfile({ apiOrigin, driverId, token, fetchImpl, signal }) {
