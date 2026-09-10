@@ -1,7 +1,11 @@
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    DRIVERMEMORY_COOKIE_SECURE=true \
+    DRIVERMEMORY_REQUIRE_INGEST_CONSENT=true \
+    DRIVERMEMORY_ENABLE_DEMO=false \
+    DRIVERMEMORY_CORS_ORIGINS=https://app.drivermemory.com,https://drivermemory.com,https://www.drivermemory.com
 
 WORKDIR /app
 
@@ -13,4 +17,6 @@ RUN mkdir -p /app/data
 
 EXPOSE 8000
 
-CMD ["uvicorn", "drivermemory.api:app", "--host", "0.0.0.0", "--port", "8000"]
+# The public console requires account/session routes, which the core API lacks.
+# Set DRIVERMEMORY_API_KEY_PEPPER (and SESSION_PEPPER) in the host secret store.
+CMD ["sh", "-c", "exec uvicorn drivermemory.saas_api:app --host 0.0.0.0 --port ${PORT:-8000}"]
