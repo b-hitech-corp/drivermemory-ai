@@ -18,6 +18,7 @@ from .behavior import DriverBehaviorAgent
 from .connectors.tesla import TeslaFleetTelemetryBatch, TeslaFleetTelemetryNormalizer
 from .demo import DemoScenario, generate_demo_samples
 from .ingestion import ConsentRequiredError, DriverMemoryIngestionService
+from .mobile_trip import normalize_phone_trip
 from .models import DriverBehaviorAnalysis, DriverBehaviorProfile, TelemetrySample
 from .scoring import build_profile
 from .store import SQLiteTelemetryStore, TelemetryStore
@@ -188,6 +189,38 @@ def create_app(
             "quarantined": result.quarantined,
             "total_samples": result.total_samples,
             "issue_counts": result.issue_counts,
+        }
+
+    @app.post("/v1/drivers/{driver_id}/phone-trip/telemetry")
+    def ingest_phone_trip(driver_id: str, trip: dict[str, Any]) -> dict[str, Any]:
+        try:
+            samples = normalize_phone_trip(trip)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not samples:
+            raise HTTPException(
+                status_code=422,
+                detail="No eligible driver GNSS intervals in phone trip",
+            )
+        try:
+            result = ingestion.ingest(
+                driver_id,
+                samples,
+                actor="phone_pilot",
+                resource="phone_trip_normalized_telemetry",
+            )
+        except ConsentRequiredError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return {
+            "driver_id": driver_id,
+            "trip_id": trip["trip_id"],
+            "normalized_samples": len(samples),
+            "accepted_samples": result.accepted,
+            "quarantined_samples": result.quarantined,
+            "total_samples": result.total_samples,
+            "issue_counts": result.issue_counts,
+            "retry_safe": True,
+            "raw_phone_axes_persisted": False,
         }
 
     @app.post("/v1/integrations/tesla/fleet-telemetry/{driver_id}")
