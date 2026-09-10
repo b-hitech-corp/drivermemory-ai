@@ -78,7 +78,7 @@ Tenant machine clients authenticate with:
 Authorization: Bearer dm_live_<prefix>.<secret>
 ```
 
-A tenant administrator can issue a limited mobile credential for one external driver ID. Driver credentials expire after 5 minutes to 24 hours, default to 15 minutes, cannot receive tenant-admin or audit scopes, and are rejected for any other driver or non-driver route:
+A tenant administrator can issue a limited mobile credential for one external driver ID. Driver credentials expire after 5 minutes to 24 hours, default to 15 minutes, and are rejected for any other driver or non-driver route:
 
 ```text
 POST /v1/tenant/driver-credentials
@@ -94,6 +94,8 @@ The one-time response contains a token with this format:
 ```text
 Authorization: Bearer dm_driver_<prefix>.<secret>
 ```
+
+The default driver credential scopes are `telemetry:write`, `profile:read`, and `consent:read`. Driver credentials cannot receive `consent:write`, tenant-admin, or audit scopes. An active `telemetry_ingest` consent for that driver must already exist before mobile telemetry is accepted.
 
 DriverMemory stores only keyed HMAC digests of tenant and driver credential secrets. The mobile app must not contain a long-lived tenant-admin key.
 
