@@ -38,6 +38,13 @@ def test_short_lived_driver_credential_is_bound_to_one_driver(tmp_path, monkeypa
     client = TestClient(_app(tmp_path, monkeypatch))
     csrf = _register_owner(client)
 
+    grant = client.post(
+        "/v1/drivers/driver-a/consents",
+        headers={"X-CSRF-Token": csrf},
+        json={"purpose": "telemetry_ingest", "grantee": "drivermemory"},
+    )
+    assert grant.status_code == 200
+
     issued = client.post(
         "/v1/tenant/driver-credentials",
         headers={"X-CSRF-Token": csrf},
@@ -54,17 +61,16 @@ def test_short_lived_driver_credential_is_bound_to_one_driver(tmp_path, monkeypa
     assert credential["driver_id"] == "driver-a"
     assert credential["scopes"] == [
         "consent:read",
-        "consent:write",
         "profile:read",
         "telemetry:write",
     ]
 
-    grant = client.post(
+    consent_write = client.post(
         "/v1/drivers/driver-a/consents",
         headers=_bearer(token),
-        json={"purpose": "telemetry_ingest", "grantee": "drivermemory"},
+        json={"purpose": "insurance_analytics", "grantee": "insurer"},
     )
-    assert grant.status_code == 200
+    assert consent_write.status_code == 403
 
     telemetry = client.post(
         "/v1/drivers/driver-a/telemetry",
@@ -103,7 +109,7 @@ def test_short_lived_driver_credential_is_bound_to_one_driver(tmp_path, monkeypa
     assert client.get("/v1/drivers/driver-a/profile", headers=_bearer(token)).status_code == 401
 
 
-def test_driver_credential_cannot_receive_tenant_or_audit_scopes(tmp_path, monkeypatch):
+def test_driver_credential_cannot_receive_privileged_or_consent_write_scopes(tmp_path, monkeypatch):
     client = TestClient(_app(tmp_path, monkeypatch))
     csrf = _register_owner(client)
 
@@ -113,7 +119,7 @@ def test_driver_credential_cannot_receive_tenant_or_audit_scopes(tmp_path, monke
         json={
             "driver_id": "driver-a",
             "name": "over-scoped device",
-            "scopes": ["telemetry:write", "tenant:admin", "audit:read"],
+            "scopes": ["telemetry:write", "consent:write", "tenant:admin", "audit:read"],
             "ttl_minutes": 15,
         },
     )
@@ -142,7 +148,7 @@ def test_explicit_empty_driver_scopes_do_not_gain_default_access(tmp_path, monke
 
     assert client.get("/v1/drivers/driver-a/profile", headers=_bearer(token)).status_code == 403
     assert client.post(
-        "/v1/drivers/driver-a/consents",
+        "/v1/drivers/driver-a/telemetry",
         headers=_bearer(token),
-        json={"purpose": "telemetry_ingest", "grantee": "drivermemory"},
+        json={"samples": [{"speed_mps": 1, "longitudinal_accel_mps2": 0, "lateral_accel_mps2": 0}]},
     ).status_code == 403
