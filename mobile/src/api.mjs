@@ -1,0 +1,119 @@
+import { exportableTrip } from './core.mjs';
+
+const DRIVER_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const DRIVER_CREDENTIAL = /^dm_driver_[0-9a-f]{6,}\.[A-Za-z0-9_-]{20,}$/i;
+
+export class DriverMemoryApiError extends Error {
+  constructor(message, status = null, detail = null) {
+    super(message);
+    this.name = 'DriverMemoryApiError';
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+export function normalizeApiOrigin(value) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) throw new DriverMemoryApiError('Enter the DriverMemory API address.');
+  let url;
+  try { url = new URL(raw); }
+  catch { throw new DriverMemoryApiError('Enter a valid DriverMemory API address.'); }
+  if (url.protocol !== 'https:') throw new DriverMemoryApiError('DriverMemory sync requires HTTPS.');
+  if (!url.hostname || url.username || url.password || url.search || url.hash || !['', '/'].includes(url.pathname)) {
+    throw new DriverMemoryApiError('Use the HTTPS API origin only, without credentials, a path, query, or fragment.');
+  }
+  return url.origin;
+}
+
+export function validateDriverId(value) {
+  const driverId = typeof value === 'string' ? value.trim() : '';
+  if (!DRIVER_ID.test(driverId)) throw new DriverMemoryApiError('Enter a valid DriverMemory driver ID.');
+  return driverId;
+}
+
+export function validateDriverCredential(value) {
+  const token = typeof value === 'string' ? value.trim() : '';
+  if (!DRIVER_CREDENTIAL.test(token)) throw new DriverMemoryApiError('Enter a valid short-lived DriverMemory device credential.');
+  return token;
+}
+
+export function phoneTripSyncPayload(trip) {
+  const exported = exportableTrip(trip);
+  return {
+    schema: exported.schema,
+    trip_id: exported.trip_id,
+    demo: exported.demo,
+    role: exported.role,
+    driving_mode: exported.driving_mode,
+    started_at_ms: exported.started_at_ms,
+    ended_at_ms: exported.ended_at_ms,
+    consent: exported.consent,
+    samples: exported.samples.map(sample => ({
+      t_ms: sample.t_ms,
+      speed_mps: sample.speed_mps,
+      accuracy_m: sample.accuracy_m,
+      heading_deg: sample.heading_deg,
+    })),
+  };
+}
+
+function endpoint(apiOrigin, driverId, suffix) {
+  const origin = normalizeApiOrigin(apiOrigin);
+  const externalId = validateDriverId(driverId);
+  return `${origin}/v1/drivers/${encodeURIComponent(externalId)}${suffix}`;
+}
+
+async function readResponse(response) {
+  const contentType = response.headers?.get?.('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    if (response.ok) throw new DriverMemoryApiError('DriverMemory API returned an unexpected response.', response.status);
+    return null;
+  }
+  try { return await response.json(); }
+  catch { return null; }
+}
+
+function failureMessage(status, body) {
+  if (status === 401) return 'Device credential expired or is no longer valid. Pair this phone again.';
+  if (status === 403) return body?.detail || 'DriverMemory refused this sync. Check consent and device scope.';
+  if (status === 404) return 'DriverMemory could not find the requested driver resource.';
+  if (status === 422) return body?.detail || 'This trip does not contain eligible telemetry for sync.';
+  if (status >= 500) return 'DriverMemory API is temporarily unavailable.';
+  return body?.detail || `DriverMemory sync failed (HTTP ${status}).`;
+}
+
+async function requestJson(url, { token, method = 'GET', body, fetchImpl = globalThis.fetch, signal } = {}) {
+  const credential = validateDriverCredential(token);
+  if (typeof fetchImpl !== 'function') throw new DriverMemoryApiError('Network access is unavailable on this device.');
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method,
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${credential}`,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      redirect: 'error',
+      signal,
+    });
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    throw new DriverMemoryApiError('Could not reach the DriverMemory API over HTTPS.');
+  }
+  const payload = await readResponse(response);
+  if (!response.ok) throw new DriverMemoryApiError(failureMessage(response.status, payload), response.status, payload?.detail ?? null);
+  if (payload === null) throw new DriverMemoryApiError('DriverMemory API returned an unreadable response.', response.status);
+  return payload;
+}
+
+export async function syncPhoneTrip({ apiOrigin, driverId, token, trip, fetchImpl, signal }) {
+  const url = endpoint(apiOrigin, driverId, '/phone-trip/telemetry');
+  return requestJson(url, { token, method: 'POST', body: phoneTripSyncPayload(trip), fetchImpl, signal });
+}
+
+export async function fetchDriverProfile({ apiOrigin, driverId, token, fetchImpl, signal }) {
+  const url = endpoint(apiOrigin, driverId, '/profile');
+  return requestJson(url, { token, fetchImpl, signal });
+}

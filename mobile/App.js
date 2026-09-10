@@ -4,6 +4,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import * as Crypto from 'expo-crypto';
 import { MotionGate, newTrip, summarize, portableProfile, insurancePreview, savingsScenario, addSignalAnnotation, exportableTrip, MAX_SAMPLES } from './src/core.mjs';
+import { fetchDriverProfile, syncPhoneTrip } from './src/api.mjs';
 import { startCapture } from './src/capture';
 import { interruptsCapture } from './src/capture-session.mjs';
 import { loadLatest, saveLatest, clearLocal, retainClip, discardClip, shareJSON } from './src/storage';
@@ -34,15 +35,18 @@ export default function App() {
   const [count, setCount] = useState(0), [latest, setLatest] = useState(null), [mode, setMode] = useState('human');
   const [cameraOn, setCameraOn] = useState(false), [cameraReady, setCameraReady] = useState(false), [cameraPermission, requestCamera] = useCameraPermissions();
   const [pace, setPace] = useState('balanced'), [preview, setPreview] = useState(null), [premium, setPremium] = useState('1800');
+  const [apiOrigin, setApiOrigin] = useState(process.env.EXPO_PUBLIC_DRIVERMEMORY_API_URL || ''), [driverId, setDriverId] = useState('');
+  const [deviceToken, setDeviceToken] = useState(''), [syncing, setSyncing] = useState(false), [syncResult, setSyncResult] = useState(null), [serverProfile, setServerProfile] = useState(null);
   const [now, setNow] = useState(Date.now());
   const gate = useRef(new MotionGate()), stopCapture = useRef(null), trip = useRef(null), camera = useRef(null), clipPromise = useRef(null);
-  const captureAbort = useRef(null), erasing = useRef(false);
+  const captureAbort = useRef(null), syncAbort = useRef(null), erasing = useRef(false);
   const captureEpoch = useRef(0), privacyEpoch = useRef(0), storageQueue = useRef(Promise.resolve()), finishing = useRef(false), mounted = useRef(true);
   const persist = action => { const next = storageQueue.current.then(action); storageQueue.current = next.catch(() => {}); return next; };
   const displayError = e => { if (mounted.current) setError(typeof e === 'string' ? e : e.message); };
-  const canStart = !erasing.current && consent && parked && listening && gateState.canConfirm && fix && now - fix.t_ms <= 5000 && now >= fix.t_ms - 1000 && !busy && !recording;
+  const canStart = !erasing.current && consent && parked && listening && gateState.canConfirm && fix && now - fix.t_ms <= 5000 && now >= fix.t_ms - 1000 && !busy && !syncing && !recording;
   const moving = listening && (!fix || now - fix.t_ms > 5000 || fix.t_ms > now + 1000 || !gateState.canConfirm);
-  const canReview = !erasing.current && parked && !recording && !busy && !moving;
+  const canReview = !erasing.current && parked && !recording && !busy && !syncing && !moving;
+  const canSync = canReview && latest?.role === 'driver' && !latest?.demo && apiOrigin.trim() && driverId.trim() && deviceToken.trim();
 
   async function finish(reason = 'Trip complete', save = true) {
     if (finishing.current) return;
@@ -58,7 +62,7 @@ export default function App() {
         current.ended_at_ms = Math.min(current.started_at_ms + 14400000, Math.max(Date.now(), current.samples.at(-1)?.t_ms || current.started_at_ms));
         current.interruption = reason === 'Trip complete' ? null : reason;
         await persist(async () => { if (privacyEpoch.current === epoch) await saveLatest(current); });
-        if (mounted.current && epoch === privacyEpoch.current) { setLatest(current); setPreview(null); }
+        if (mounted.current && epoch === privacyEpoch.current) { setLatest(current); setPreview(null); setSyncResult(null); setServerProfile(null); }
       }
       if (mounted.current) { setCameraOn(false); setCameraReady(false); setStatus(reason); }
     } catch (e) { displayError(e); }
@@ -71,17 +75,21 @@ export default function App() {
     persist(loadLatest).then(t => { if (mounted.current && privacyEpoch.current === loadEpoch) setLatest(t); }).catch(displayError);
     const timer = setInterval(() => setNow(Date.now()), 1000);
     const interrupt = event => {
+      if (event !== 'active') {
+        syncAbort.current?.abort(); syncAbort.current = null;
+        if (mounted.current) { setDeviceToken(''); setSyncing(false); }
+      }
       if (interruptsCapture(event, Boolean(stopCapture.current || trip.current))) {
         setParked(false); void finish(`App ${event}: capture stopped`);
       }
     };
     const subscription = AppState.addEventListener('change', interrupt);
     const blurSubscription = AppState.addEventListener('blur', () => interrupt('blur'));
-    return () => { mounted.current = false; captureEpoch.current++; privacyEpoch.current++; captureAbort.current?.abort(); clearInterval(timer); subscription.remove(); blurSubscription.remove(); stopCapture.current?.(); camera.current?.stopRecording(); };
+    return () => { mounted.current = false; captureEpoch.current++; privacyEpoch.current++; captureAbort.current?.abort(); syncAbort.current?.abort(); clearInterval(timer); subscription.remove(); blurSubscription.remove(); stopCapture.current?.(); camera.current?.stopRecording(); };
   }, []);
 
   async function detect() {
-    if (!consent || !parked || busy || erasing.current) return;
+    if (!consent || !parked || busy || syncing || erasing.current) return;
     captureAbort.current?.abort();
     const controller = new AbortController(); captureAbort.current = controller;
     const epoch = ++captureEpoch.current; setBusy(true); setError(''); gate.current = new MotionGate();
@@ -134,20 +142,20 @@ export default function App() {
   async function erase() {
     if (erasing.current) return;
     erasing.current = true; setBusy(true);
-    privacyEpoch.current++; captureAbort.current?.abort();
-    setConsent(false); setCameraOn(false); setLatest(null); setPreview(null);
+    privacyEpoch.current++; captureAbort.current?.abort(); syncAbort.current?.abort(); syncAbort.current = null;
+    setConsent(false); setCameraOn(false); setLatest(null); setPreview(null); setDeviceToken(''); setSyncing(false); setSyncResult(null); setServerProfile(null);
     try {
       await finish('Consent revoked. Capture stopped.', false);
       // An earlier finish() may already be waiting for this same camera operation.
       // Do not announce deletion while a late clip can still be arriving.
       if (clipPromise.current) await clipPromise.current;
       await persist(clearLocal);
-      if (mounted.current) setStatus('Local trip, clip, and exports deleted. Files you already shared elsewhere cannot be recalled.');
+      if (mounted.current) setStatus('Local trip, clip, exports, and in-memory device credential deleted. Previously synced server data is not deleted by this local control.');
     } catch (e) { displayError(e); }
     finally { erasing.current = false; if (mounted.current) setBusy(false); }
   }
   async function cameraToggle(value) {
-    if (!parked || recording || moving || busy) return;
+    if (!parked || recording || moving || busy || syncing) return;
     if (!value) { setCameraOn(false); setCameraReady(false); return; }
     const epoch = privacyEpoch.current;
     const capture = captureEpoch.current;
@@ -157,16 +165,52 @@ export default function App() {
   }
   async function updateLatest(value) {
     const epoch = privacyEpoch.current;
-    try { await persist(async () => { if (privacyEpoch.current === epoch) await saveLatest(value); }); if (privacyEpoch.current === epoch) { setLatest(value); setPreview(null); } }
-    catch (e) { displayError(e); }
+    try {
+      await persist(async () => { if (privacyEpoch.current === epoch) await saveLatest(value); });
+      if (privacyEpoch.current === epoch) {
+        setLatest(value); setPreview(null);
+        if (syncResult) displayError('Local attribution changed after a sync. The current pilot does not yet delete previously synced server telemetry.');
+      }
+    } catch (e) { displayError(e); }
   }
   async function exportValue(value, filename) {
     if (!canReview) return;
     const epoch = privacyEpoch.current;
     try { await persist(async () => { if (privacyEpoch.current === epoch) await shareJSON(value, filename); }); } catch (e) { displayError(e); }
   }
+  async function syncLatest() {
+    if (!canSync || !latest) return;
+    const controller = new AbortController(); syncAbort.current?.abort(); syncAbort.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 20_000);
+    setSyncing(true); setError(''); setSyncResult(null); setServerProfile(null);
+    try {
+      const result = await syncPhoneTrip({ apiOrigin, driverId, token: deviceToken, trip: latest, signal: controller.signal });
+      if (!mounted.current || syncAbort.current !== controller) return;
+      setSyncResult(result);
+      setStatus(`Trip synced to DriverMemory: ${result.total_samples} canonical samples now stored for this driver.`);
+      try {
+        const profile = await fetchDriverProfile({ apiOrigin, driverId, token: deviceToken, signal: controller.signal });
+        if (mounted.current && syncAbort.current === controller) setServerProfile(profile);
+      } catch (profileError) {
+        if (profileError?.name !== 'AbortError') displayError(`Trip synced, but profile refresh failed: ${profileError.message}`);
+      }
+    } catch (e) {
+      if (e?.status === 401 && mounted.current) setDeviceToken('');
+      if (e?.name === 'AbortError') displayError('DriverMemory sync stopped before completion. It is safe to retry the same trip.');
+      else displayError(e);
+    } finally {
+      clearTimeout(timeout);
+      if (syncAbort.current === controller) syncAbort.current = null;
+      if (mounted.current) setSyncing(false);
+    }
+  }
+  function clearSyncCredential() {
+    syncAbort.current?.abort(); syncAbort.current = null;
+    setDeviceToken(''); setSyncing(false); setSyncResult(null); setServerProfile(null);
+  }
   const stats = latest ? summarize(latest) : null;
   let saving = null; try { saving = savingsScenario(Number(premium)); } catch { /* An invalid input displays no saving. */ }
+  const serverConfidence = serverProfile?.behavioral_embedding?.confidence;
 
   return <SafeAreaView style={s.safe}><ScrollView contentContainerStyle={s.page}>
     <Text style={s.brand}>DRM Ai</Text><Text style={s.eyebrow}>DRIVERMEMORY / PHONE PILOT</Text>
@@ -175,15 +219,15 @@ export default function App() {
     <View style={s.card}><Text style={s.h2}>{recording ? 'Focus on the road' : gateState.candidate ? 'Are you driving?' : 'Before you drive'}</Text>
       <Text style={s.body}>{status}</Text>
       {recording ? <><Text style={s.big}>{count} samples</Text><Text style={s.muted}>No interaction required. Stop only when safe. Backgrounding the app also stops capture.</Text><Button title="Stop capture" secondary onPress={() => finish()} /></> : <>
-        <Toggle label="I am safely parked and the phone is secured" value={parked} onChange={setParked} disabled={busy || moving} />
-        <Toggle label="Allow local motion and speed collection for my profile" value={consent} disabled={busy || listening} onChange={setConsent} />
-        <Text style={s.muted}>No route coordinates, microphone, cloud upload, or insurer sharing. App-private cache is not encrypted by this app; use pilot/test data. Latest trip only; old files are cleaned on launch after 24 hours.</Text>
-        <Toggle label="Optional: one silent road clip, up to 30 seconds / 20 MB" value={cameraOn} disabled={!parked || !consent || busy || moving} onChange={cameraToggle} />
-        {!listening ? <Button title={busy ? 'Starting...' : 'Enable trip detection'} disabled={!consent || !parked || busy} onPress={detect} /> : <>
+        <Toggle label="I am safely parked and the phone is secured" value={parked} onChange={setParked} disabled={busy || syncing || moving} />
+        <Toggle label="Allow local motion and speed collection for my profile" value={consent} disabled={busy || syncing || listening} onChange={setConsent} />
+        <Text style={s.muted}>No route coordinates, microphone, automatic cloud upload, or insurer sharing. App-private cache is not encrypted by this app; use pilot/test data. Latest trip only; old files are cleaned on launch after 24 hours.</Text>
+        <Toggle label="Optional: one silent road clip, up to 30 seconds / 20 MB" value={cameraOn} disabled={!parked || !consent || busy || syncing || moving} onChange={cameraToggle} />
+        {!listening ? <Button title={busy ? 'Starting...' : 'Enable trip detection'} disabled={!consent || !parked || busy || syncing} onPress={detect} /> : <>
           <Text style={s.muted}>Motion is only a possible trip. Confirm while parked after eight seconds of reliable stationary GPS. Passenger trips never train your profile.</Text>
           <View style={s.row}>{['human', 'driver_assist', 'ads', 'unknown'].map(m => <Pressable key={m} disabled={!canStart} onPress={() => setMode(m)} style={[s.chip, mode === m && s.selected]}><Text style={s.small}>{m.replace('_', ' ')}</Text></Pressable>)}</View>
           <Button title="I am the driver - start my trip" disabled={!canStart || (cameraOn && !cameraReady)} onPress={startTrip} />
-          <Button title="I am a passenger - discard detection" secondary disabled={moving || busy} onPress={() => finish('Passenger selected: no trip recorded', false)} />
+          <Button title="I am a passenger - discard detection" secondary disabled={moving || busy || syncing} onPress={() => finish('Passenger selected: no trip recorded', false)} />
           <Button title="Stop detection" secondary onPress={() => finish('Detection stopped', false)} />
         </>}
       </>}
@@ -192,12 +236,25 @@ export default function App() {
     {cameraOn && cameraPermission?.granted && <View style={s.card}><Text style={s.h2}>Road camera / local only</Text><CameraView ref={camera} style={{ height: 200 }} facing="back" mode="video" videoQuality="480p" mute onCameraReady={() => setCameraReady(true)} onMountError={e => { setCameraReady(false); displayError(e.message); }} /><Text style={s.muted}>Camera must face the road without obstructing your view. No traffic-light detection model is installed.</Text></View>}
     {!recording && latest && <View style={s.card}><Text style={s.eyebrow}>LATEST TRIP / {latest.role.toUpperCase()}</Text><Text style={s.h2}>Your driving passport</Text>
       <Text style={s.big}>{stats.usable_intervals} usable intervals</Text><Text style={s.body}>{Math.round(stats.coverage * 100)}% usable speed coverage. Evidence is exploratory, not a validated driver score.</Text>
-      <Text style={s.muted}>Only confirmed human-driving samples inform the preview. Full behavioral embeddings are produced by the existing backend after approved import.</Text>
+      <Text style={s.muted}>Only confirmed human-driving samples inform the preview. Full behavioral embeddings are produced by the existing backend after approved import or explicit API sync.</Text>
       <View style={s.row}>{['gentle', 'balanced', 'responsive'].map(p => <Pressable key={p} disabled={!canReview} onPress={() => setPace(p)} style={[s.chip, pace === p && s.selected]}><Text style={s.small}>{p}</Text></Pressable>)}</View>
       <Text style={s.muted}>Comfort preference is your selection, not an inferred setting. Vehicle brands are not connected.</Text>
       <Button title="Export portable profile" disabled={!canReview} onPress={() => exportValue(portableProfile(latest, { pace }), 'drivermemory-profile.json')} />
       <Button title="Export trip for the web companion" secondary disabled={!canReview} onPress={() => exportValue(exportableTrip(latest), 'drivermemory-trip.json')} />
       <Button title="This was a passenger trip - exclude it" secondary disabled={!canReview || latest.role === 'passenger'} onPress={() => updateLatest({ ...latest, role: 'passenger', driving_mode: 'unknown' })} />
+    </View>}
+    {!recording && latest && <View style={s.card}><Text style={s.eyebrow}>OPTIONAL / DRIVER-SCOPED API SYNC</Text><Text style={s.h2}>Sync this reviewed trip</Text>
+      <Text style={s.body}>Send only the sanitized phone-trip export to your DriverMemory API. The server derives canonical GNSS motion evidence and updates the backend profile.</Text>
+      <Text style={s.muted}>Set this up only while parked. The short-lived device credential stays in memory only and is cleared when the app backgrounds or exits. It cannot grant consent or access another driver. An active telemetry-ingest consent must already exist on the server.</Text>
+      <TextInput accessibilityLabel="DriverMemory API HTTPS origin" value={apiOrigin} editable={canReview} onChangeText={setApiOrigin} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="https://api.example.com" placeholderTextColor="#66717d" style={s.input} />
+      <TextInput accessibilityLabel="DriverMemory driver ID" value={driverId} editable={canReview} onChangeText={setDriverId} autoCapitalize="none" autoCorrect={false} placeholder="driver-123" placeholderTextColor="#66717d" style={s.input} />
+      <TextInput accessibilityLabel="Short-lived DriverMemory device credential" value={deviceToken} editable={canReview} onChangeText={setDeviceToken} autoCapitalize="none" autoCorrect={false} secureTextEntry placeholder="dm_driver_..." placeholderTextColor="#66717d" style={s.input} />
+      <Button title={syncing ? 'Syncing securely...' : 'Sync latest reviewed trip'} disabled={!canSync || syncing} onPress={syncLatest} />
+      <Button title="Clear device credential" secondary disabled={!deviceToken && !syncResult && !serverProfile} onPress={clearSyncCredential} />
+      {latest.role !== 'driver' && <Text style={s.muted}>This trip is excluded as passenger/unconfirmed data and cannot be synced as driver behavior.</Text>}
+      {syncResult && <Text style={s.muted}>Last sync: {syncResult.normalized_samples} normalized / {syncResult.accepted_samples} trust-approved in this request; {syncResult.total_samples} canonical samples stored. Retrying the same trip is safe.</Text>}
+      {serverProfile && <Text style={s.muted}>Backend profile: {serverProfile.verified_samples} stored samples{serverConfidence == null ? '' : `, ${Math.round(serverConfidence * 100)}% embedding confidence`}. This remains descriptive and is not a validated insurance score.</Text>}
+      <Text style={s.muted}>Important: deleting local data or later marking a synced trip as passenger does not yet delete that trip from the server. Review attribution before syncing; server-side deletion is still a production release gate.</Text>
     </View>}
     {latest?.clip?.uri && canReview && <ReviewClip trip={latest} onSave={updateLatest} onError={displayError} />}
     {!recording && <View style={s.card}><Text style={s.eyebrow}>OPTIONAL / NOT CONNECTED</Text><Text style={s.h2}>Your data. Your decision.</Text><Text style={s.body}>A future insurance program could exchange a limited report for a benefit. No insurer is connected, no discount is offered, and no data is sold or sent.</Text>
