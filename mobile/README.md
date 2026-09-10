@@ -75,12 +75,17 @@ backgrounds or exits. HTTP origins, URL credentials, URL paths/queries, invalid
 driver IDs, and tenant-wide `dm_live_...` keys are rejected by the mobile
 client. A 401 clears the credential and requires pairing again.
 
-Before upload, the client passes the trip through the same explicit export
-allowlist used for manual sharing. Local clip URIs, route coordinates, and
-unexpected fields are excluded. The server independently validates the phone
-trip, rejects synthetic/demo uploads, derives canonical GNSS motion evidence,
-and requires an active server-side `telemetry_ingest` consent. Raw phone IMU
-axes are not treated as vehicle-frame evidence.
+Direct sync deliberately sends less data than the general JSON export. The
+request contains only trip/schema identity, driver/automation attribution, the
+telemetry-consent receipt, trip timing, and each sample's timestamp, speed,
+accuracy, and course heading. The API sync path does **not** send phone IMU axes,
+route coordinates, clip metadata or URIs, manual annotations, interruption
+notes, or unexpected fields.
+
+The server independently validates the phone trip, rejects synthetic/demo
+uploads, derives canonical GNSS motion evidence, and requires an active
+server-side `telemetry_ingest` consent. Raw phone IMU axes are never required
+for direct API sync and are not treated as vehicle-frame evidence.
 
 Set a non-secret default API origin at build time if useful:
 
@@ -141,7 +146,7 @@ python scripts/verify_mobile_companion.py
 
 The JavaScript suite covers capture/session behavior, privacy/export behavior,
 release inputs, and the new API-client boundary: HTTPS-only endpoints,
-credential/driver validation, sanitized request bodies, safe retry semantics,
+credential/driver validation, minimum request bodies, safe retry semantics,
 401 handling, and profile reads. Backend tests separately cover server-side
 phone normalization, consent enforcement, driver isolation, scope checks,
 idempotent retries, demo rejection, and poor-GNSS exclusion.
