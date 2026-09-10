@@ -145,7 +145,7 @@ class DriverCredentialStore:
             raise ValueError("Credential name must be between 1 and 80 characters")
         if not 5 <= int(ttl_minutes) <= 24 * 60:
             raise ValueError("Driver credential TTL must be between 5 minutes and 24 hours")
-        granted = sorted(set(scopes or DRIVER_CREDENTIAL_SCOPES))
+        granted = sorted(set(DRIVER_CREDENTIAL_SCOPES if scopes is None else scopes))
         invalid = [scope for scope in granted if scope not in DRIVER_CREDENTIAL_SCOPES]
         if invalid:
             raise ValueError(f"Driver credentials cannot grant scopes: {', '.join(invalid)}")
