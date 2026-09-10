@@ -5,6 +5,7 @@ import { VideoView, useVideoPlayer } from 'expo-video';
 import * as Crypto from 'expo-crypto';
 import { MotionGate, newTrip, summarize, portableProfile, insurancePreview, savingsScenario, addSignalAnnotation, exportableTrip, MAX_SAMPLES } from './src/core.mjs';
 import { startCapture } from './src/capture';
+import { interruptsCapture } from './src/capture-session.mjs';
 import { loadLatest, saveLatest, clearLocal, retainClip, discardClip, shareJSON } from './src/storage';
 
 function Button({ title, onPress, disabled = false, secondary = false }) {
@@ -35,16 +36,18 @@ export default function App() {
   const [pace, setPace] = useState('balanced'), [preview, setPreview] = useState(null), [premium, setPremium] = useState('1800');
   const [now, setNow] = useState(Date.now());
   const gate = useRef(new MotionGate()), stopCapture = useRef(null), trip = useRef(null), camera = useRef(null), clipPromise = useRef(null);
+  const captureAbort = useRef(null), erasing = useRef(false);
   const captureEpoch = useRef(0), privacyEpoch = useRef(0), storageQueue = useRef(Promise.resolve()), finishing = useRef(false), mounted = useRef(true);
   const persist = action => { const next = storageQueue.current.then(action); storageQueue.current = next.catch(() => {}); return next; };
   const displayError = e => { if (mounted.current) setError(typeof e === 'string' ? e : e.message); };
-  const canStart = consent && parked && listening && gateState.canConfirm && fix && now - fix.t_ms <= 5000 && now >= fix.t_ms - 1000 && !busy && !recording;
+  const canStart = !erasing.current && consent && parked && listening && gateState.canConfirm && fix && now - fix.t_ms <= 5000 && now >= fix.t_ms - 1000 && !busy && !recording;
   const moving = listening && (!fix || now - fix.t_ms > 5000 || fix.t_ms > now + 1000 || !gateState.canConfirm);
-  const canReview = parked && !recording && !busy && !moving;
+  const canReview = !erasing.current && parked && !recording && !busy && !moving;
 
   async function finish(reason = 'Trip complete', save = true) {
     if (finishing.current) return;
     finishing.current = true; captureEpoch.current++;
+    captureAbort.current?.abort(); captureAbort.current = null;
     stopCapture.current?.(); stopCapture.current = null;
     const current = trip.current, epoch = privacyEpoch.current;
     trip.current = null;
@@ -59,26 +62,33 @@ export default function App() {
       }
       if (mounted.current) { setCameraOn(false); setCameraReady(false); setStatus(reason); }
     } catch (e) { displayError(e); }
-    finally { finishing.current = false; if (mounted.current) setBusy(false); }
+    finally { finishing.current = false; if (mounted.current) setBusy(erasing.current); }
   }
 
   useEffect(() => {
     mounted.current = true;
     const loadEpoch = privacyEpoch.current;
-    loadLatest().then(t => { if (mounted.current && privacyEpoch.current === loadEpoch) setLatest(t); }).catch(displayError);
+    persist(loadLatest).then(t => { if (mounted.current && privacyEpoch.current === loadEpoch) setLatest(t); }).catch(displayError);
     const timer = setInterval(() => setNow(Date.now()), 1000);
-    const subscription = AppState.addEventListener('change', state => {
-      if (state === 'background') { setParked(false); void finish('App backgrounded: capture stopped'); }
-    });
-    return () => { mounted.current = false; captureEpoch.current++; privacyEpoch.current++; clearInterval(timer); subscription.remove(); stopCapture.current?.(); camera.current?.stopRecording(); };
+    const interrupt = event => {
+      if (interruptsCapture(event, Boolean(stopCapture.current || trip.current))) {
+        setParked(false); void finish(`App ${event}: capture stopped`);
+      }
+    };
+    const subscription = AppState.addEventListener('change', interrupt);
+    const blurSubscription = AppState.addEventListener('blur', () => interrupt('blur'));
+    return () => { mounted.current = false; captureEpoch.current++; privacyEpoch.current++; captureAbort.current?.abort(); clearInterval(timer); subscription.remove(); blurSubscription.remove(); stopCapture.current?.(); camera.current?.stopRecording(); };
   }, []);
 
   async function detect() {
-    if (!consent || !parked || busy) return;
+    if (!consent || !parked || busy || erasing.current) return;
+    captureAbort.current?.abort();
+    const controller = new AbortController(); captureAbort.current = controller;
     const epoch = ++captureEpoch.current; setBusy(true); setError(''); gate.current = new MotionGate();
     try {
       const stop = await startCapture({
-        onWarning: displayError,
+        signal: controller.signal,
+        onWarning: message => { if (captureEpoch.current === epoch) displayError(message); },
         onMotion: (time, accel, gyro) => { if (captureEpoch.current === epoch) gate.current.motion(time, accel, gyro); },
         onFix: sample => {
           if (captureEpoch.current !== epoch || !mounted.current) return;
@@ -94,12 +104,12 @@ export default function App() {
       });
       if (captureEpoch.current !== epoch || !mounted.current) { stop(); return; }
       stopCapture.current = stop; setListening(true); setStatus('Listening locally. Nothing is saved until you confirm a driver trip.');
-    } catch (e) { displayError(e); }
+    } catch (e) { if (e.name !== 'AbortError' && captureEpoch.current === epoch) displayError(e); }
     finally { if (mounted.current && captureEpoch.current === epoch) setBusy(false); }
   }
 
   function startTrip() {
-    if (!canStart) return;
+    if (!canStart || erasing.current) return;
     const t = newTrip(Crypto.randomUUID(), Date.now(), mode), epoch = privacyEpoch.current;
     trip.current = t; setRecording(true); setCount(0); setError(''); setStatus('Recording locally. Keep your attention on the road.');
     if (cameraOn && cameraReady && camera.current) {
@@ -122,17 +132,27 @@ export default function App() {
   }
 
   async function erase() {
-    privacyEpoch.current++; setConsent(false); setCameraOn(false); setLatest(null); setPreview(null);
-    await finish('Consent revoked. Capture stopped.', false);
-    try { await persist(clearLocal); setStatus('Local trip, clip, and exports deleted. Files you already shared elsewhere cannot be recalled.'); }
-    catch (e) { displayError(e); }
+    if (erasing.current) return;
+    erasing.current = true; setBusy(true);
+    privacyEpoch.current++; captureAbort.current?.abort();
+    setConsent(false); setCameraOn(false); setLatest(null); setPreview(null);
+    try {
+      await finish('Consent revoked. Capture stopped.', false);
+      // An earlier finish() may already be waiting for this same camera operation.
+      // Do not announce deletion while a late clip can still be arriving.
+      if (clipPromise.current) await clipPromise.current;
+      await persist(clearLocal);
+      if (mounted.current) setStatus('Local trip, clip, and exports deleted. Files you already shared elsewhere cannot be recalled.');
+    } catch (e) { displayError(e); }
+    finally { erasing.current = false; if (mounted.current) setBusy(false); }
   }
   async function cameraToggle(value) {
     if (!parked || recording || moving || busy) return;
     if (!value) { setCameraOn(false); setCameraReady(false); return; }
     const epoch = privacyEpoch.current;
+    const capture = captureEpoch.current;
     const permission = await requestCamera();
-    if (epoch !== privacyEpoch.current) return;
+    if (epoch !== privacyEpoch.current || capture !== captureEpoch.current || AppState.currentState !== 'active') return;
     if (permission.granted) setCameraOn(true); else displayError('Camera permission declined. Telemetry capture still works.');
   }
   async function updateLatest(value) {
@@ -142,7 +162,8 @@ export default function App() {
   }
   async function exportValue(value, filename) {
     if (!canReview) return;
-    try { await shareJSON(value, filename); } catch (e) { displayError(e); }
+    const epoch = privacyEpoch.current;
+    try { await persist(async () => { if (privacyEpoch.current === epoch) await shareJSON(value, filename); }); } catch (e) { displayError(e); }
   }
   const stats = latest ? summarize(latest) : null;
   let saving = null; try { saving = savingsScenario(Number(premium)); } catch { /* An invalid input displays no saving. */ }

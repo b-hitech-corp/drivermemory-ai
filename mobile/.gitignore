@@ -11,3 +11,12 @@ ios/
 
 dist-companion/
 .qa/
+
+# Never include signing secrets or local environment files in Git/EAS archives.
+.env.*
+!.env.example
+credentials.json
+credentials/
+*.keystore
+*.mobileprovision
+*.pfx

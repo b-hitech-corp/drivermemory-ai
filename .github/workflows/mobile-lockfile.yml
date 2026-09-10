@@ -1,0 +1,40 @@
+name: Mobile dependency lock
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  resolve-and-test:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '22' }
+      - name: Resolve lock without executing dependency lifecycle scripts
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+        working-directory: mobile
+      - run: node scripts/mobile-release-preflight.mjs
+      - name: Verify clean install and both JavaScript exports
+        working-directory: mobile
+        run: |
+          npm ci
+          npx --no-install expo install --check
+          npm test
+          npm run bundle:ios
+          npm run bundle:android
+      - name: Record resolution provenance
+        run: |
+          { git rev-parse HEAD; node --version; npm --version; sha256sum mobile/package.json mobile/package-lock.json; } > dependency-resolution.txt
+      - name: Upload for review; never write back automatically
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mobile-dependency-lock-${{ github.sha }}
+          path: |
+            mobile/package.json
+            mobile/package-lock.json
+            dependency-resolution.txt
+          retention-days: 7
+          if-no-files-found: error
