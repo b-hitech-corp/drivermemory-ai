@@ -10,6 +10,8 @@ DriverMemory AI is a portable, driver-owned behavioral profile layer for mobilit
 - Separates human driving from ADS and driver-assist exposure.
 - Provides consent, trust validation, pseudonymous identity, and immutable audit primitives.
 - Exposes a tenant-aware SaaS API with scoped machine credentials.
+- Issues revocable, short-lived credentials bound to a single driver for mobile/API sync without shipping tenant-admin secrets in the app.
+- Accepts sanitized phone-trip exports and normalizes GNSS motion evidence on the server with deterministic retry-safe event IDs.
 - Supports PostgreSQL tenant storage with explicit tenant IDs and row-level security for telemetry and audit data.
 - Includes a Tesla Fleet API adapter boundary for authorized public telemetry integration.
 - Keeps autonomous-vehicle actuation outside DriverMemory; OEM safety systems remain authoritative.
@@ -56,25 +58,62 @@ Tenant administration and dashboard endpoints:
 - `GET /v1/tenant/api-keys`
 - `POST /v1/tenant/api-keys`
 - `DELETE /v1/tenant/api-keys/{key_id}`
+- `GET /v1/tenant/driver-credentials`
+- `POST /v1/tenant/driver-credentials`
+- `DELETE /v1/tenant/driver-credentials/{credential_id}`
 
-Driver endpoints remain available behind tenant authentication:
+Driver endpoints remain available behind tenant or driver-scoped authentication:
 
 - `POST /v1/drivers/{driver_id}/consents`
 - `GET /v1/drivers/{driver_id}/consents`
 - `DELETE /v1/drivers/{driver_id}/consents/{grant_id}`
 - `POST /v1/drivers/{driver_id}/telemetry`
+- `POST /v1/drivers/{driver_id}/phone-trip/telemetry`
 - `POST /v1/integrations/tesla/fleet-telemetry/{driver_id}`
 - `GET /v1/drivers/{driver_id}/behavior`
 - `GET /v1/drivers/{driver_id}/profile`
 - `GET /v1/drivers/{driver_id}/audit`
 
-Tenant clients authenticate with:
+Tenant machine clients authenticate with:
 
 ```text
 Authorization: Bearer dm_live_<prefix>.<secret>
 ```
 
-DriverMemory stores only an HMAC digest of the API-key secret.
+A tenant administrator can issue a limited mobile credential for one external driver ID. Driver credentials expire after 5 minutes to 24 hours, default to 15 minutes, and are rejected for any other driver or non-driver route:
+
+```text
+POST /v1/tenant/driver-credentials
+{
+  "driver_id": "driver-123",
+  "name": "iPhone pilot",
+  "ttl_minutes": 15
+}
+```
+
+The one-time response contains a token with this format:
+
+```text
+Authorization: Bearer dm_driver_<prefix>.<secret>
+```
+
+The default driver credential scopes are `telemetry:write`, `profile:read`, and `consent:read`. Driver credentials cannot receive `consent:write`, tenant-admin, or audit scopes. An active `telemetry_ingest` consent for that driver must already exist before mobile telemetry is accepted.
+
+### Direct phone-trip sync
+
+The mobile sync endpoint accepts the app's sanitized `drivermemory.phone-trip/1` export directly:
+
+```text
+POST /v1/drivers/{driver_id}/phone-trip/telemetry
+Authorization: Bearer dm_driver_<prefix>.<secret>
+Content-Type: application/json
+```
+
+The server validates the phone-trip contract, rejects synthetic/demo uploads, requires self-attributed driver evidence, and derives canonical longitudinal/lateral motion only from usable GNSS speed, accuracy, course, and timing pairs. Phone IMU axes are not treated as vehicle-frame evidence. Clip metadata, video, annotations, coordinates, and raw phone axes are not persisted as canonical telemetry by this route.
+
+Canonical event IDs are deterministic UUID5 values derived from the trip ID and sample timestamp. The telemetry stores ignore primary-key conflicts, so retrying the same trip does not duplicate stored events. `accepted_samples` reports how many canonical samples passed trust validation in that request; `total_samples` is the stored count and is the field to use when checking retry idempotency.
+
+DriverMemory stores only keyed HMAC digests of tenant and driver credential secrets. The mobile app must not contain a long-lived tenant-admin key.
 
 ## Tenant console
 
@@ -94,4 +133,4 @@ This repository does not implement steering, throttle, or brake actuation. Any O
 
 ## Documentation
 
-See `docs/architecture.md`, `docs/platform-core.md`, `docs/driver-behavior-agent.md`, `docs/p0-data-foundation.md`, `docs/saas-tenancy.md`, and `docs/tesla-gap-analysis.md`.
+See `docs/architecture.md`, `docs/platform-core.md`, `docs/driver-behavior-agent.md`, `docs/p0-data-foundation.md`, `docs/saas-tenancy.md`, `docs/mobile-mvp.md`, and `docs/tesla-gap-analysis.md`.
