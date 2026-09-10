@@ -5,6 +5,7 @@ import {
   DriverMemoryApiError,
   fetchDriverProfile,
   normalizeApiOrigin,
+  phoneTripSyncPayload,
   syncPhoneTrip,
   validateDriverCredential,
   validateDriverId,
@@ -47,8 +48,8 @@ function trip() {
         gyro_phone_rad_s: { x: 0.01, y: 0.02, z: 0.03 },
       },
     ],
-    annotations: [],
-    interruption: null,
+    annotations: [{ type: 'signal', value: 'yellow' }],
+    interruption: 'test interruption detail',
     clip: {
       uri: 'file:///private/secret-road-clip.mp4',
       started_at_ms: t0,
@@ -93,7 +94,24 @@ test('driver identity and device credential formats are constrained', () => {
   }
 });
 
-test('sync sends only the sanitized phone export and never the local clip URI or coordinates', async () => {
+test('direct sync payload is limited to the GNSS evidence required by the server', () => {
+  const sent = phoneTripSyncPayload(trip());
+  assert.deepEqual(Object.keys(sent).sort(), [
+    'consent', 'demo', 'driving_mode', 'ended_at_ms', 'role', 'samples', 'schema', 'started_at_ms', 'trip_id',
+  ]);
+  assert.deepEqual(Object.keys(sent.samples[0]).sort(), ['accuracy_m', 'heading_deg', 'speed_mps', 't_ms']);
+  assert.equal('latitude' in sent.samples[0], false);
+  assert.equal('longitude' in sent.samples[0], false);
+  assert.equal('accel_phone_mps2' in sent.samples[0], false);
+  assert.equal('gyro_phone_rad_s' in sent.samples[0], false);
+  assert.equal('unexpected' in sent.samples[0], false);
+  assert.equal('clip' in sent, false);
+  assert.equal('annotations' in sent, false);
+  assert.equal('interruption' in sent, false);
+  assert.equal('private_note' in sent, false);
+});
+
+test('sync posts the minimal payload and never the local clip URI or coordinates', async () => {
   let request = null;
   const result = await syncPhoneTrip({
     apiOrigin: 'https://api.example.test',
@@ -121,12 +139,11 @@ test('sync sends only the sanitized phone export and never the local clip URI or
   const sent = JSON.parse(request.options.body);
   assert.equal(sent.schema, 'drivermemory.phone-trip/1');
   assert.equal(sent.samples.length, 2);
-  assert.equal(sent.clip.video_included, false);
-  assert.equal('uri' in sent.clip, false);
+  assert.equal('clip' in sent, false);
   assert.equal('latitude' in sent.samples[0], false);
   assert.equal('longitude' in sent.samples[0], false);
-  assert.equal('unexpected' in sent.samples[0], false);
-  assert.equal('private_note' in sent, false);
+  assert.equal('accel_phone_mps2' in sent.samples[0], false);
+  assert.equal('gyro_phone_rad_s' in sent.samples[0], false);
   assert.equal(request.options.body.includes('secret-road-clip'), false);
   assert.equal(result.retry_safe, true);
 });
