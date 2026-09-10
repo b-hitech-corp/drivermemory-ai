@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+
+def _app(tmp_path, monkeypatch):
+    monkeypatch.setenv("DRIVERMEMORY_CONTROL_DB_PATH", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("DRIVERMEMORY_DB_PATH", str(tmp_path / "telemetry.sqlite3"))
+    monkeypatch.setenv("DRIVERMEMORY_API_KEY_PEPPER", "test-api-pepper")
+    monkeypatch.setenv("DRIVERMEMORY_SESSION_PEPPER", "test-session-pepper")
+    monkeypatch.setenv("DRIVERMEMORY_REQUIRE_INGEST_CONSENT", "true")
+    monkeypatch.setenv("DRIVERMEMORY_COOKIE_SECURE", "false")
+    from drivermemory.saas_api import create_saas_app
+
+    return create_saas_app()
+
+
+def _register_owner(client: TestClient) -> str:
+    response = client.post(
+        "/v1/auth/register",
+        json={
+            "email": "owner@example.com",
+            "name": "Owner User",
+            "password": "very-strong-password",
+            "workspace_name": "Acme Mobility",
+            "workspace_slug": "acme-mobility",
+        },
+    )
+    assert response.status_code == 200
+    return response.json()["csrf_token"]
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_short_lived_driver_credential_is_bound_to_one_driver(tmp_path, monkeypatch):
+    client = TestClient(_app(tmp_path, monkeypatch))
+    csrf = _register_owner(client)
+
+    issued = client.post(
+        "/v1/tenant/driver-credentials",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "driver_id": "driver-a",
+            "name": "iPhone pilot",
+            "ttl_minutes": 15,
+        },
+    )
+    assert issued.status_code == 200
+    credential = issued.json()
+    token = credential["token"]
+    assert token.startswith("dm_driver_")
+    assert credential["driver_id"] == "driver-a"
+    assert credential["scopes"] == [
+        "consent:read",
+        "consent:write",
+        "profile:read",
+        "telemetry:write",
+    ]
+
+    grant = client.post(
+        "/v1/drivers/driver-a/consents",
+        headers=_bearer(token),
+        json={"purpose": "telemetry_ingest", "grantee": "drivermemory"},
+    )
+    assert grant.status_code == 200
+
+    telemetry = client.post(
+        "/v1/drivers/driver-a/telemetry",
+        headers=_bearer(token),
+        json={
+            "samples": [
+                {
+                    "speed_mps": 10,
+                    "longitudinal_accel_mps2": 0.25,
+                    "lateral_accel_mps2": 0.1,
+                    "driving_mode": "human",
+                    "source": "phone_gnss_pilot",
+                }
+            ]
+        },
+    )
+    assert telemetry.status_code == 200
+    assert telemetry.json()["accepted"] == 1
+
+    profile = client.get("/v1/drivers/driver-a/profile", headers=_bearer(token))
+    assert profile.status_code == 200
+    assert profile.json()["driver_id"] == "driver-a"
+
+    cross_driver = client.get("/v1/drivers/driver-b/profile", headers=_bearer(token))
+    assert cross_driver.status_code == 403
+
+    tenant_admin = client.get("/v1/tenant", headers=_bearer(token))
+    assert tenant_admin.status_code == 403
+
+    revoked = client.delete(
+        f"/v1/tenant/driver-credentials/{credential['credential_id']}",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert revoked.status_code == 200
+    assert revoked.json()["revoked_at"] is not None
+    assert client.get("/v1/drivers/driver-a/profile", headers=_bearer(token)).status_code == 401
+
+
+def test_driver_credential_cannot_receive_tenant_or_audit_scopes(tmp_path, monkeypatch):
+    client = TestClient(_app(tmp_path, monkeypatch))
+    csrf = _register_owner(client)
+
+    response = client.post(
+        "/v1/tenant/driver-credentials",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "driver_id": "driver-a",
+            "name": "over-scoped device",
+            "scopes": ["telemetry:write", "tenant:admin", "audit:read"],
+            "ttl_minutes": 15,
+        },
+    )
+    assert response.status_code == 400
+    assert "cannot grant scopes" in response.json()["detail"].lower()
