@@ -7,7 +7,6 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from bhitech_core.agents import AgentContext
@@ -16,6 +15,7 @@ from bhitech_core.consent import ConsentGrant, ConsentPurpose, ConsentStore, SQL
 
 from .behavior import DriverBehaviorAgent
 from .connectors.tesla import TeslaFleetTelemetryBatch, TeslaFleetTelemetryNormalizer
+from .cors import CorsFastAPI, cors_origins as _cors_origins
 from .demo import DemoScenario, generate_demo_samples
 from .ingestion import ConsentRequiredError, DriverMemoryIngestionService
 from .mobile_trip import normalize_phone_trip
@@ -44,20 +44,6 @@ class DemoSeedRequest(BaseModel):
     grant_ingest_consent: bool = True
 
 
-def _cors_origins() -> list[str]:
-    configured = os.getenv("DRIVERMEMORY_CORS_ORIGINS")
-    if configured:
-        return [origin.strip() for origin in configured.split(",") if origin.strip()]
-    return [
-        "http://localhost:3000",
-        "http://localhost:5173",
-        "http://127.0.0.1:3000",
-        "http://127.0.0.1:5173",
-        "https://drivermemory.com",
-        "https://www.drivermemory.com",
-    ]
-
-
 def _env_bool(name: str, default: bool = False) -> bool:
     value = os.getenv(name)
     if value is None:
@@ -73,17 +59,11 @@ def create_app(
     require_ingest_consent: bool | None = None,
     behavior_agent: DriverBehaviorAgent | None = None,
 ) -> FastAPI:
-    app = FastAPI(
+    app = CorsFastAPI(
+        allowed_origins=_cors_origins(),
         title="DriverMemory AI",
         version="0.5.0",
         description="Portable driver behavioral identity and mobility risk data layer",
-    )
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=_cors_origins(),
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["*"],
     )
     store = telemetry_store or SQLiteTelemetryStore()
     normalizer = tesla_normalizer or TeslaFleetTelemetryNormalizer()
