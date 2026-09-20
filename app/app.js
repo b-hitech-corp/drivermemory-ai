@@ -1,7 +1,13 @@
 const $ = id => document.getElementById(id);
+function configuredApiUrl() {
+  const local = ['localhost', '127.0.0.1'].includes(location.hostname);
+  const configured = globalThis.DRIVERMEMORY_CONFIG?.apiUrl;
+  const value = (configured || (local ? 'http://127.0.0.1:8000' : 'https://api.drivermemory.com')).trim();
+  return value.replace(/\/$/, '');
+}
+
 const state = {
-  apiUrl: ['localhost', '127.0.0.1'].includes(location.hostname)
-    ? 'http://127.0.0.1:8000' : 'https://api.drivermemory.com',
+  apiUrl: configuredApiUrl(),
   csrf: '', me: null, drivers: [], authEpoch: 0, authBusy: false,
 };
 
@@ -43,6 +49,7 @@ function connectionMessage(message = '') {
   $('connectionError').classList.toggle('hidden', !message);
 }
 function showAuth(card = 'loginCard') {
+  $('appShell').classList.add('signed-out');
   ['loginCard', 'registerCard', 'inviteCard'].forEach(id => $(id).classList.toggle('hidden', id !== card));
   $('authView').classList.remove('hidden');
   $('appView').classList.add('hidden');
@@ -54,6 +61,7 @@ function clearSession() {
   $('tenantName').textContent = 'Workspace';
   $('rolePill').textContent = 'Signed out';
   $('tenantPill').textContent = 'Pilot';
+  $('appShell').classList.add('signed-out');
 }
 function useSession(session) {
   // Only a successful account-service response establishes frontend state.
@@ -63,6 +71,11 @@ function useSession(session) {
   connectionMessage();
   $('authView').classList.add('hidden');
   $('appView').classList.remove('hidden');
+  $('appShell').classList.remove('signed-out');
+  document.querySelectorAll('[data-roles]').forEach(element => {
+    const roles = element.dataset.roles.split(',');
+    element.classList.toggle('hidden', !roles.includes(session.role));
+  });
   $('connectionIndicator').classList.add('connected');
   $('connectionLabel').textContent = session.user.email;
   $('tenantName').textContent = session.tenant.name;
