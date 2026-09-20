@@ -16,7 +16,7 @@ DriverMemory AI is a portable, driver-owned behavioral profile layer for mobilit
 - Includes a Tesla Fleet API adapter boundary for authorized public telemetry integration.
 - Keeps autonomous-vehicle actuation outside DriverMemory; OEM safety systems remain authoritative.
 
-## Local development
+## The Local development
 
 ```bash
 python -m venv .venv
