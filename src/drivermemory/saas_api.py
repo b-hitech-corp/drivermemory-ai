@@ -264,9 +264,19 @@ def _build_stores():
     )
 
 
-def _set_session_cookie(response: FastAPIResponse, token: str) -> None:
+def _cookie_settings() -> tuple[bool, str]:
     secure = os.getenv("DRIVERMEMORY_COOKIE_SECURE", "false").lower() in {"1", "true", "yes", "on"}
-    response.set_cookie(SESSION_COOKIE, token, httponly=True, secure=secure, samesite="lax", max_age=7 * 24 * 3600, path="/")
+    same_site = os.getenv("DRIVERMEMORY_COOKIE_SAMESITE", "lax").strip().lower()
+    if same_site not in {"lax", "strict", "none"}:
+        raise RuntimeError("DRIVERMEMORY_COOKIE_SAMESITE must be lax, strict, or none")
+    if same_site == "none" and not secure:
+        raise RuntimeError("DRIVERMEMORY_COOKIE_SAMESITE=none requires DRIVERMEMORY_COOKIE_SECURE=true")
+    return secure, same_site
+
+
+def _set_session_cookie(response: FastAPIResponse, token: str) -> None:
+    secure, same_site = _cookie_settings()
+    response.set_cookie(SESSION_COOKIE, token, httponly=True, secure=secure, samesite=same_site, max_age=7 * 24 * 3600, path="/")
 
 
 def create_saas_app():
