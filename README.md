@@ -127,7 +127,7 @@ SQLite remains available for local development. Set `DRIVERMEMORY_DATABASE_URL` 
 
 `DRIVERMEMORY_REQUIRE_INGEST_CONSENT=true` should be enabled for SaaS deployments. Demo endpoints should stay disabled on internet-facing production APIs.
 
-## Safety boundary
+## The Safety boundary
 
 This repository does not implement steering, throttle, or brake actuation. Any OEM integration must use manufacturer-approved interfaces and independently enforce legal and safety constraints.
 
