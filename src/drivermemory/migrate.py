@@ -1,0 +1,30 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import psycopg
+
+
+def main() -> None:
+    database_url = os.getenv("DRIVERMEMORY_DATABASE_URL", "").strip()
+    if not database_url:
+        raise RuntimeError("DRIVERMEMORY_DATABASE_URL is required to run migrations")
+
+    migration_dir = Path(os.getenv("DRIVERMEMORY_MIGRATIONS_DIR", "/app/migrations"))
+    migrations = sorted(migration_dir.glob("*.sql"))
+    if not migrations:
+        raise RuntimeError(f"No SQL migrations found in {migration_dir}")
+
+    print(f"Running {len(migrations)} DriverMemory migration(s) from {migration_dir}")
+    with psycopg.connect(database_url, autocommit=True, prepare_threshold=None) as connection:
+        for migration in migrations:
+            print(f"Applying {migration.name}...")
+            connection.execute(migration.read_text(encoding="utf-8"), prepare=False)
+            print(f"Applied {migration.name}")
+
+    print("DriverMemory database migrations complete")
+
+
+if __name__ == "__main__":
+    main()
