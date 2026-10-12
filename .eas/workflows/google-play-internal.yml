@@ -1,0 +1,28 @@
+name: Google Play Internal
+
+on:
+  workflow_dispatch:
+    inputs:
+      approve_submit:
+        type: boolean
+        required: true
+        default: false
+        description: Build and submit this Android release to Google Play Internal testing
+
+jobs:
+  build_android:
+    name: Build Android store bundle
+    if: ${{ inputs.approve_submit == true }}
+    type: build
+    params:
+      platform: android
+      profile: production
+
+  submit_android:
+    name: Submit to Google Play Internal
+    if: ${{ inputs.approve_submit == true }}
+    needs: [build_android]
+    type: submit
+    params:
+      profile: production
+      build_id: ${{ needs.build_android.outputs.build_id }}
