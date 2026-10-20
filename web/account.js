@@ -15,6 +15,11 @@
     TOO_MANY_ATTEMPTS_TRY_LATER: 'Too many attempts. Try again in a few minutes.',
     OPERATION_NOT_ALLOWED: 'Account creation is temporarily unavailable.',
     USER_DISABLED: 'This account has been disabled.',
+    CONFIGURATION_NOT_FOUND: 'Account sign-up is not set up yet (Firebase Authentication is not enabled). Please try again later.',
+    API_KEY_INVALID: 'Account sign-up is misconfigured (invalid API key). Please contact support.',
+    API_KEY_HTTP_REFERRER_BLOCKED: 'Account sign-up is not allowed from this website yet. Please contact support.',
+    PERMISSION_DENIED: 'Account sign-up is not allowed from this website yet. Please contact support.',
+    PASSWORD_DOES_NOT_MEET_REQUIREMENTS: 'Your password does not meet the requirements. Try a longer password with letters and numbers.',
   };
 
   async function firebase(path, body) {
@@ -31,8 +36,12 @@
     }
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const code = String(payload?.error?.message || '').split(' ')[0].split(':')[0];
-      throw new Error(MESSAGES[code] || 'Something went wrong. Please try again.');
+      const raw = String(payload?.error?.message || payload?.error?.status || `HTTP ${response.status}`);
+      const code = raw.split(' ')[0].split(':')[0];
+      const reason = payload?.error?.details?.find?.((d) => d?.reason)?.reason;
+      const known = MESSAGES[code] || (reason && MESSAGES[reason]);
+      if (!known) console.error('Firebase Auth error', raw, payload);
+      throw new Error(known || `Something went wrong (${reason || code}). Please try again or contact support.`);
     }
     return payload;
   }
