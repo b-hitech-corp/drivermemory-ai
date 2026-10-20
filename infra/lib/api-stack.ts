@@ -82,6 +82,12 @@ export class ApiStack extends cdk.Stack {
     const sessionPepper = appSecret('SessionPepper', 'HMAC pepper for console session tokens');
     const vehicleHashSalt = appSecret('VehicleHashSalt', 'Salt for vehicle identifier hashing');
     const driverIdPepper = appSecret('DriverIdPepper', 'HMAC pepper mapping Firebase uids to pseudonymous driver IDs');
+    // Written by `python -m drivermemory.ops issue-admin-key` (see docs/aws-deploy.md).
+    const adminKeySecret = new secretsmanager.Secret(this, 'MobileTenantAdminKey', {
+      description: 'Tenant-admin API key for the mobile-pilot tenant (tenant console / operator scripts)',
+      encryptionKey: dataKey,
+      removalPolicy: retain,
+    });
 
     // ---------- Raw evidence bucket ----------
     const rawBucket = new s3.Bucket(this, 'RawBucket', {
@@ -221,6 +227,7 @@ export class ApiStack extends cdk.Stack {
       actions: ['s3:ListBucketVersions'],
       resources: [rawBucket.bucketArn],
     }));
+    adminKeySecret.grantWrite(taskRole);
 
     const scaling = service.service.autoScaleTaskCount({ minCapacity: config.desiredCount, maxCapacity: Math.max(config.desiredCount, config.maxCount) });
     scaling.scaleOnCpuUtilization('Cpu', { targetUtilizationPercent: 65 });
@@ -317,5 +324,9 @@ export class ApiStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'ClusterName', { value: cluster.clusterName });
     new cdk.CfnOutput(this, 'ServiceName', { value: service.service.serviceName });
     new cdk.CfnOutput(this, 'AlertsTopicArn', { value: alerts.topicArn });
+    new cdk.CfnOutput(this, 'AdminKeySecretArn', { value: adminKeySecret.secretArn });
+    new cdk.CfnOutput(this, 'TaskDefinitionArn', { value: service.taskDefinition.taskDefinitionArn });
+    new cdk.CfnOutput(this, 'TaskSubnets', { value: vpc.publicSubnets.map(subnet => subnet.subnetId).join(',') });
+    new cdk.CfnOutput(this, 'TaskSecurityGroup', { value: service.service.connections.securityGroups[0].securityGroupId });
   }
 }

@@ -133,4 +133,4 @@ This repository does not implement steering, throttle, or brake actuation. Any O
 
 ## Documentation
 
-See `docs/architecture.md`, `docs/aws-mvp-roadmap.md`, `docs/platform-core.md`, `docs/driver-behavior-agent.md`, `docs/p0-data-foundation.md`, `docs/saas-tenancy.md`, `docs/mobile-mvp.md`, and `docs/tesla-gap-analysis.md`.
+See `docs/aws-deploy.md` (AWS pilot runbook), `docs/architecture.md`, `docs/aws-mvp-roadmap.md`, `docs/platform-core.md`, `docs/driver-behavior-agent.md`, `docs/p0-data-foundation.md`, `docs/saas-tenancy.md`, `docs/mobile-mvp.md`, and `docs/tesla-gap-analysis.md`.

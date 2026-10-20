@@ -30,5 +30,5 @@ aws = [
 packages = ["src/drivermemory", "src/bhitech_core"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 testpaths = ["tests"]
