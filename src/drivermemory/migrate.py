@@ -5,11 +5,13 @@ from pathlib import Path
 
 import psycopg
 
+from drivermemory.settings import database_url as _database_url
+
 
 def main() -> None:
-    database_url = os.getenv("DRIVERMEMORY_DATABASE_URL", "").strip()
+    database_url = _database_url()
     if not database_url:
-        raise RuntimeError("DRIVERMEMORY_DATABASE_URL is required to run migrations")
+        raise RuntimeError("DRIVERMEMORY_DATABASE_URL or DRIVERMEMORY_DB_HOST is required to run migrations")
 
     migration_dir = Path(os.getenv("DRIVERMEMORY_MIGRATIONS_DIR", "/app/migrations"))
     migrations = sorted(migration_dir.glob("*.sql"))

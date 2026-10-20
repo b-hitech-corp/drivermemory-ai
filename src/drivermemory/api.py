@@ -19,6 +19,7 @@ from .cors import CorsFastAPI, cors_origins as _cors_origins
 from .demo import DemoScenario, generate_demo_samples
 from .ingestion import ConsentRequiredError, DriverMemoryIngestionService
 from .mobile_trip import normalize_phone_trip
+from .raw_archive import RawArchive
 from .models import DriverBehaviorAnalysis, DriverBehaviorProfile, TelemetrySample
 from .scoring import build_profile
 from .store import SQLiteTelemetryStore, TelemetryStore
@@ -58,6 +59,7 @@ def create_app(
     audit_store: AuditStore | None = None,
     require_ingest_consent: bool | None = None,
     behavior_agent: DriverBehaviorAgent | None = None,
+    raw_archive: "RawArchive | None" = None,
 ) -> FastAPI:
     app = CorsFastAPI(
         allowed_origins=_cors_origins(),
@@ -191,6 +193,8 @@ def create_app(
             )
         except ConsentRequiredError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+        if raw_archive is not None and result.accepted:
+            raw_archive.put_phone_trip(driver_id, trip)
         return {
             "driver_id": driver_id,
             "trip_id": trip["trip_id"],
