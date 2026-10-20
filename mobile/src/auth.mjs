@@ -31,11 +31,16 @@ const MESSAGES = {
   INVALID_REFRESH_TOKEN: 'Your session expired. Sign in again.',
   USER_NOT_FOUND: 'Your session expired. Sign in again.',
   INVALID_ID_TOKEN: 'Your session expired. Sign in again.',
+  CONFIGURATION_NOT_FOUND: 'Account sign-up is not set up yet (Firebase Authentication is not enabled). Please try again later.',
+  API_KEY_INVALID: 'Account sign-up is misconfigured (invalid API key). Please contact support.',
+  API_KEY_HTTP_REFERRER_BLOCKED: 'Account sign-up is not allowed from this website yet. Please contact support.',
+  PERMISSION_DENIED: 'Account sign-up is not allowed from this website yet. Please contact support.',
+  PASSWORD_DOES_NOT_MEET_REQUIREMENTS: 'Your password does not meet the requirements. Try a longer password with letters and numbers.',
 };
 
 export function authErrorMessage(code) {
   const key = String(code || '').split(' : ')[0].split(':')[0].trim();
-  return MESSAGES[key] || 'Sign-in failed. Check your connection and try again.';
+  return MESSAGES[key] || (key ? `Sign-in failed (${key}). Try again or contact support.` : 'Sign-in failed. Check your connection and try again.');
 }
 
 function requireKey(apiKey) {
