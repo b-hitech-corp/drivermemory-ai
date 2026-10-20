@@ -132,6 +132,7 @@
     });
   }
 
+  document.querySelectorAll('[data-support-href]').forEach((el) => { el.href = `mailto:${cfg.supportEmail}`; });
   document.querySelectorAll('[data-support-email]').forEach((el) => {
     el.textContent = cfg.supportEmail;
     if (el.tagName === 'A') el.href = `mailto:${cfg.supportEmail}`;
