@@ -59,7 +59,6 @@ class S3RawArchive:
                 Body=body,
                 ContentType="application/json",
                 ContentEncoding="gzip",
-                ServerSideEncryption="aws:kms",
             )
         except Exception:  # Archive is best effort; canonical ingest already succeeded.
             log.exception("raw phone-trip archive failed")

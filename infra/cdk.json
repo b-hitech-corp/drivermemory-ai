@@ -1,0 +1,36 @@
+{
+  "app": "npx tsx bin/drivermemory.ts",
+  "watch": { "include": ["bin/**", "lib/**"] },
+  "context": {
+    "region": "us-east-1",
+    "githubRepo": "b-hitech-corp/drivermemory-ai",
+    "stages": {
+      "prod": {
+        "apiDomain": "",
+        "hostedZoneId": "",
+        "hostedZoneName": "",
+        "firebaseProjectId": "",
+        "alertEmail": "",
+        "monthlyBudgetUsd": 150,
+        "dbInstanceClass": "t4g.small",
+        "desiredCount": 1,
+        "maxCount": 3,
+        "rawRetentionDays": 365,
+        "requireVerifiedEmail": false
+      },
+      "dev": {
+        "apiDomain": "",
+        "hostedZoneId": "",
+        "hostedZoneName": "",
+        "firebaseProjectId": "",
+        "alertEmail": "",
+        "monthlyBudgetUsd": 75,
+        "dbInstanceClass": "t4g.micro",
+        "desiredCount": 1,
+        "maxCount": 1,
+        "rawRetentionDays": 30,
+        "requireVerifiedEmail": false
+      }
+    }
+  }
+}

@@ -7,6 +7,8 @@ import psycopg
 
 from drivermemory.settings import database_url as _database_url
 
+MIGRATION_LOCK_ID = 7_242_026
+
 
 def main() -> None:
     database_url = _database_url()
@@ -20,6 +22,8 @@ def main() -> None:
 
     print(f"Running {len(migrations)} DriverMemory migration(s) from {migration_dir}")
     with psycopg.connect(database_url, autocommit=True, prepare_threshold=None) as connection:
+        # Several API tasks can start at once; only one applies migrations at a time.
+        connection.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_LOCK_ID,))
         for migration in migrations:
             print(f"Applying {migration.name}...")
             connection.execute(migration.read_text(encoding="utf-8"), prepare=False)
