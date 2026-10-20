@@ -1,7 +1,13 @@
 {
   "app": "npx tsx bin/drivermemory.ts",
-  "watch": { "include": ["bin/**", "lib/**"] },
+  "watch": {
+    "include": [
+      "bin/**",
+      "lib/**"
+    ]
+  },
   "context": {
+    "account": "586928288932",
     "region": "us-east-1",
     "githubRepo": "b-hitech-corp/drivermemory-ai",
     "stages": {
