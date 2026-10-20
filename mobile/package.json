@@ -18,6 +18,7 @@
     "expo-crypto": "~55.0.19",
     "expo-file-system": "~55.0.26",
     "expo-location": "~55.1.14",
+    "expo-secure-store": "~55.0.18",
     "expo-sensors": "~55.0.19",
     "expo-sharing": "~55.0.24",
     "expo-video": "~55.0.21",
@@ -27,5 +28,7 @@
   "devDependencies": {
     "eas-cli": "23.2.0"
   },
-  "engines": { "node": ">=22.13.0" }
+  "engines": {
+    "node": ">=22.13.0"
+  }
 }

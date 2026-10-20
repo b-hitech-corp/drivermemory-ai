@@ -117,3 +117,63 @@ export async function fetchDriverProfile({ apiOrigin, driverId, token, fetchImpl
   const url = endpoint(apiOrigin, driverId, '/profile');
   return requestJson(url, { token, fetchImpl, signal });
 }
+
+// ---- Self-service mobile account (Firebase ID token -> driver-scoped credential) ----
+
+const FIREBASE_ID_TOKEN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+async function firebaseRequest(url, { idToken, method = 'POST', body, fetchImpl = globalThis.fetch, signal } = {}) {
+  if (typeof idToken !== 'string' || !FIREBASE_ID_TOKEN.test(idToken)) throw new DriverMemoryApiError('Sign in to sync trips.');
+  if (typeof fetchImpl !== 'function') throw new DriverMemoryApiError('Network access is unavailable on this device.');
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method,
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${idToken}`,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      redirect: 'error',
+      signal,
+    });
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    throw new DriverMemoryApiError('Could not reach the DriverMemory API over HTTPS.');
+  }
+  const payload = await readResponse(response);
+  if (!response.ok) {
+    const message = response.status === 401 ? 'Your sign-in expired. Sign in again.' : failureMessage(response.status, payload);
+    throw new DriverMemoryApiError(message, response.status, payload?.detail ?? null);
+  }
+  if (payload === null) throw new DriverMemoryApiError('DriverMemory API returned an unreadable response.', response.status);
+  return payload;
+}
+
+export async function createMobileSession({ apiOrigin, idToken, grantConsent, platform, appVersion, fetchImpl, signal }) {
+  const url = `${normalizeApiOrigin(apiOrigin)}/v1/mobile/session`;
+  const session = await firebaseRequest(url, {
+    idToken,
+    body: {
+      grant_telemetry_consent: grantConsent === true,
+      ...(platform ? { platform } : {}),
+      ...(appVersion ? { app_version: String(appVersion).slice(0, 32) } : {}),
+    },
+    fetchImpl,
+    signal,
+  });
+  validateDriverId(session.driver_id);
+  validateDriverCredential(session.token);
+  const expiresAtMs = Date.parse(session.expires_at);
+  if (!Number.isFinite(expiresAtMs)) throw new DriverMemoryApiError('DriverMemory API returned an invalid session.');
+  return { driverId: session.driver_id, token: session.token, expiresAtMs, consentActive: session.consent_active === true };
+}
+
+export async function revokeMobileConsent({ apiOrigin, idToken, fetchImpl, signal }) {
+  return firebaseRequest(`${normalizeApiOrigin(apiOrigin)}/v1/mobile/consent`, { idToken, method: 'DELETE', fetchImpl, signal });
+}
+
+export async function deleteMobileAccount({ apiOrigin, idToken, fetchImpl, signal }) {
+  return firebaseRequest(`${normalizeApiOrigin(apiOrigin)}/v1/mobile/account`, { idToken, method: 'DELETE', fetchImpl, signal });
+}

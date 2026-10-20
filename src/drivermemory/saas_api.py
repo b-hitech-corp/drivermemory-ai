@@ -16,6 +16,9 @@ from bhitech_core.consent import SQLiteConsentStore
 
 from .api import create_app
 from .auth import AuthStore, AuthenticationError, IssuedInvitation, PostgresAuthStore, SessionPrincipal, UserRole
+from .mobile_accounts import MOBILE_PREFIX, register_mobile_routes, verifier_from_env
+from .raw_archive import raw_archive_from_env
+from .settings import database_url as _database_url
 from .driver_credentials import (
     DriverCredential,
     DriverCredentialAuthenticationError,
@@ -150,7 +153,7 @@ class TenantIsolationMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
-        if request.method == "OPTIONS" or not path.startswith("/v1/") or path in PUBLIC_AUTH_PATHS:
+        if request.method == "OPTIONS" or not path.startswith("/v1/") or path in PUBLIC_AUTH_PATHS or path.startswith(MOBILE_PREFIX):
             return await call_next(request)
 
         principal: TenantPrincipal | SessionPrincipal | DriverCredentialPrincipal
@@ -239,7 +242,7 @@ def _build_stores():
     if not pepper:
         raise RuntimeError("DRIVERMEMORY_API_KEY_PEPPER is required for the SaaS API")
     session_pepper = os.getenv("DRIVERMEMORY_SESSION_PEPPER") or pepper
-    database_url = os.getenv("DRIVERMEMORY_DATABASE_URL", "").strip()
+    database_url = _database_url()
     if database_url:
         from .postgres import PostgresAuditStore, PostgresConsentStore, PostgresTelemetryStore, PostgresTenantStore
         tenants = PostgresTenantStore(database_url, key_pepper=pepper)
@@ -281,7 +284,8 @@ def _set_session_cookie(response: FastAPIResponse, token: str) -> None:
 
 def create_saas_app():
     tenants, telemetry, consents, audits, auth, driver_credentials, storage_name = _build_stores()
-    app = create_app(telemetry_store=telemetry, consent_store=consents, audit_store=audits)
+    raw_archive = raw_archive_from_env()
+    app = create_app(telemetry_store=telemetry, consent_store=consents, audit_store=audits, raw_archive=raw_archive)
     app.title = "DriverMemory AI SaaS"
     app.version = "0.9.0"
     app.add_middleware(
@@ -463,6 +467,19 @@ def create_saas_app():
         if revoked is None:
             raise HTTPException(404, "Driver credential not found")
         return revoked
+
+    register_mobile_routes(
+        app,
+        verifier=verifier_from_env(),
+        tenants=tenants,
+        telemetry=telemetry,
+        consents=consents,
+        audits=audits,
+        driver_credentials=driver_credentials,
+        id_pepper=os.getenv("DRIVERMEMORY_DRIVER_ID_PEPPER") or os.environ["DRIVERMEMORY_API_KEY_PEPPER"],
+        tenant_slug=os.getenv("DRIVERMEMORY_MOBILE_TENANT_SLUG", "mobile-pilot"),
+        raw_archive=raw_archive,
+    )
 
     return app
 

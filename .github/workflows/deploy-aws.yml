@@ -1,0 +1,78 @@
+name: Deploy API to AWS
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - src/**
+      - migrations/**
+      - Dockerfile
+      - .dockerignore
+      - pyproject.toml
+      - infra/**
+      - .github/workflows/deploy-aws.yml
+  workflow_dispatch:
+    inputs:
+      stage:
+        type: choice
+        options: [prod, dev]
+        default: prod
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-aws-${{ inputs.stage || 'prod' }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -e '.[dev]'
+      - run: pytest -q
+
+  deploy:
+    needs: test
+    # Stays inert until the OIDC deploy role exists (docs/aws-deploy.md, step 3).
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    environment: aws-${{ inputs.stage || 'prod' }}
+    env:
+      STAGE: ${{ inputs.stage || 'prod' }}
+      DM_PROD_API_DOMAIN: ${{ vars.DM_PROD_API_DOMAIN }}
+      DM_PROD_FIREBASE_PROJECT_ID: ${{ vars.DM_PROD_FIREBASE_PROJECT_ID }}
+      DM_PROD_ALERT_EMAIL: ${{ vars.DM_PROD_ALERT_EMAIL }}
+      DM_DEV_API_DOMAIN: ${{ vars.DM_DEV_API_DOMAIN }}
+      DM_DEV_FIREBASE_PROJECT_ID: ${{ vars.DM_DEV_FIREBASE_PROJECT_ID }}
+      DM_DEV_ALERT_EMAIL: ${{ vars.DM_DEV_ALERT_EMAIL }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: "22" }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Install CDK
+        working-directory: infra
+        run: npm ci --no-audit --no-fund
+      - name: Deploy
+        working-directory: infra
+        run: npx cdk deploy "DriverMemory-${STAGE}" --require-approval never --outputs-file cdk-outputs.json
+      - name: Smoke test /health
+        working-directory: infra
+        run: |
+          url=$(node -e "const o=require('./cdk-outputs.json')['DriverMemory-'+process.env.STAGE];process.stdout.write(o.ApiUrl)")
+          echo "API: $url"
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS "$url/health"; then exit 0; fi
+            sleep 10
+          done
+          echo "Health check failed (if DNS is new, it may still be propagating)"; exit 1
