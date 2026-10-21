@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Platform, SafeAreaView, ScrollView, View, Text, Pressable, Switch, TextInput, StyleSheet, ImageBackground, Modal } from 'react-native';
+import { Alert, AppState, Platform, StatusBar, ScrollView, View, Text, Pressable, Switch, TextInput, StyleSheet, ImageBackground, Modal } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import * as Crypto from 'expo-crypto';
@@ -45,7 +46,7 @@ function DrivingDashboard({ trip, insights, summary }) {
   return <View style={s.dashboard}>
     <View style={s.dashboardHeader}>
       <View style={{ flex: 1 }}><Text style={s.dashboardEyebrow}>{trip?.demo ? 'SYNTHETIC DEMO' : 'YOUR DRIVING MEMORY'}</Text><Text style={s.dashboardTitle}>Driving snapshot</Text>
-        <Text style={s.dashboardMuted}>A descriptive pilot estimate from phone GPS. It is not a safety or insurance rating.</Text></View>
+        <Text style={s.dashboardMuted}>A descriptive estimate from phone GPS. It is not a safety or insurance rating.</Text></View>
       <View style={s.scoreRing}><Text style={s.scoreValue}>{insights?.score ?? '—'}</Text><Text style={s.scoreUnit}>/100</Text></View>
     </View>
     {trip ? <>
@@ -96,7 +97,7 @@ function NavigationDrawer({ visible, onClose, onNavigate }) {
     <View style={s.drawerLayer}><Pressable accessibilityLabel="Close menu" style={s.drawerScrim} onPress={onClose} />
       <View style={s.drawerPanel}><View style={s.drawerBrandRow}><View><Text style={s.drawerBrand}>DRM <Text style={s.drawerBrandBlue}>Ai</Text></Text><Text style={s.drawerCaption}>DriverMemory AI</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Close menu" onPress={onClose} style={s.drawerClose}><Text style={s.drawerCloseText}>×</Text></Pressable></View>
         <Text style={s.drawerSection}>NAVIGATION</Text>{items.map(([key, label]) => <Pressable key={key} accessibilityRole="button" onPress={() => onNavigate(key)} style={s.drawerItem}><Text style={s.drawerItemText}>{label}</Text><Text style={s.drawerChevron}>›</Text></Pressable>)}
-        <View style={s.drawerPrivacy}><Text style={s.drawerPrivacyTitle}>Private phone pilot</Text><Text style={s.drawerPrivacyText}>Foreground collection only. No automatic insurer or vehicle sharing.</Text></View>
+        <View style={s.drawerPrivacy}><Text style={s.drawerPrivacyTitle}>Private phone capture</Text><Text style={s.drawerPrivacyText}>Foreground collection only. No automatic insurer or vehicle sharing.</Text></View>
       </View>
     </View>
   </Modal>;
@@ -139,14 +140,14 @@ function tripDistanceKm(value) {
   return meters / 1000;
 }
 
-export default function App() {
+function DriverMemoryApp() {
   const [screen, setScreen] = useState('welcome'), [tripTab, setTripTab] = useState('timeline'), [drawerOpen, setDrawerOpen] = useState(false);
   const [setupCamera, setSetupCamera] = useState(false), [setupMotion, setSetupMotion] = useState(true), [setupLocation, setSetupLocation] = useState(true), [notificationsOn, setNotificationsOn] = useState(true);
   const [consent, setConsent] = useState(false), [parked, setParked] = useState(false);
   const [phoneMounted, setPhoneMounted] = useState(false);
   const [listening, setListening] = useState(false), [recording, setRecording] = useState(false), [busy, setBusy] = useState(false);
   const [sensorCheck, setSensorCheck] = useState({ gps: false, accelerometer: false, gyroscope: false });
-  const [status, setStatus] = useState('Set up while safely parked. This is a foreground-only pilot.');
+  const [status, setStatus] = useState('Set up while safely parked. Capture works only while the app is open.');
   const [error, setError] = useState(''), [fix, setFix] = useState(null), [gateState, setGateState] = useState({ canConfirm: false, candidate: false });
   const [count, setCount] = useState(0), [latest, setLatest] = useState(null), [mode, setMode] = useState('human');
   const [cameraOn, setCameraOn] = useState(false), [cameraReady, setCameraReady] = useState(false), [cameraPermission, requestCamera] = useCameraPermissions();
@@ -237,7 +238,7 @@ export default function App() {
           setFix(sample); setGateState(gate.current.update(sample, time));
           const t = trip.current, lastTime = t?.samples.at(-1)?.t_ms ?? -1;
           if (t && sample.t_ms >= t.started_at_ms && sample.t_ms > lastTime && sample.t_ms <= time + 1000 && time - sample.t_ms <= 5000) {
-            if (t.samples.length >= MAX_SAMPLES || time - t.started_at_ms >= 4 * 3600000) { void finish('Pilot sample/time limit reached'); return; }
+            if (t.samples.length >= MAX_SAMPLES || time - t.started_at_ms >= 4 * 3600000) { void finish('Capture sample/time limit reached'); return; }
             t.samples.push(sample); t.ended_at_ms = Math.max(time, sample.t_ms); setCount(t.samples.length);
           }
         }
@@ -309,7 +310,7 @@ export default function App() {
       await persist(async () => { if (privacyEpoch.current === epoch) await saveLatest(value); });
       if (privacyEpoch.current === epoch) {
         setLatest(value);
-        if (syncResult) displayError('Local attribution changed after a sync. The current pilot does not yet delete previously synced server telemetry.');
+        if (syncResult) displayError('Local attribution changed after a sync. This version does not yet delete previously synced server telemetry when attribution changes.');
       }
     } catch (e) { displayError(e); }
   }
@@ -456,7 +457,7 @@ export default function App() {
       <PermissionRow icon="⌁" title="Motion & Activity" description="Measures phone movement for trip evidence." value={setupMotion} onChange={setSetupMotion} />
       <PermissionRow icon="⌖" title="Location" description="Uses speed and heading while the app is open." value={setupLocation} onChange={setSetupLocation} />
       <PermissionRow icon="♢" title="Notifications" description="Preference for future trip summaries and alerts." value={notificationsOn} onChange={setNotificationsOn} />
-      <View style={s.privacyBanner}><View style={s.permissionIcon}><Text style={s.permissionIconText}>◇</Text></View><View style={{ flex: 1 }}><Text style={s.permissionTitle}>Your privacy matters</Text><Text style={s.permissionDescription}>No background recording, route history, or insurer sharing in this pilot.</Text></View></View>
+      <View style={s.privacyBanner}><View style={s.permissionIcon}><Text style={s.permissionIconText}>◇</Text></View><View style={{ flex: 1 }}><Text style={s.permissionTitle}>Your privacy matters</Text><Text style={s.permissionDescription}>No background recording, route history, or insurer sharing in this version.</Text></View></View>
       {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
     </ScrollView>
     <View style={s.setupFooter}><Button title={busy ? 'Preparing…' : 'Continue  →'} disabled={busy} onPress={completeSetup} /></View>
@@ -473,7 +474,7 @@ export default function App() {
       ['6', 'Drive without touching the phone', 'Keep DriverMemory open. The app records local motion and speed evidence; leaving the app stops capture.'],
       ['7', 'Stop after parking', 'Park safely, stop the capture, then review the dashboard, score, events, and export controls.'],
     ].map(([number, title, body]) => <View key={number} style={s.guideStep}><View style={s.guideNumber}><Text style={s.guideNumberText}>{number}</Text></View><View style={{ flex: 1 }}><Text style={s.permissionTitle}>{title}</Text><Text style={s.permissionDescription}>{body}</Text></View></View>)}
-    <View style={s.card}><Text style={s.h2}>What is collected?</Text><Text style={s.body}>GPS speed, heading and accuracy; accelerometer and gyroscope summaries; timestamps; and an optional silent road clip. The pilot does not retain route coordinates.</Text></View>
+    <View style={s.card}><Text style={s.h2}>What is collected?</Text><Text style={s.body}>GPS speed, heading and accuracy; accelerometer and gyroscope summaries; timestamps; and an optional silent road clip. The app does not retain route coordinates.</Text></View>
     <Button title="Open Trip Recorder" onPress={() => setScreen('capture')} />
   </Page>;
 
@@ -513,7 +514,7 @@ export default function App() {
       <View style={s.metricRow}>{[['Braking', insights.components.braking], ['Acceleration', insights.components.acceleration], ['Cornering', insights.components.cornering]].map(([name, value]) => <View key={name} style={s.tripMetric}><Text style={s.tripMetricName}>{name}</Text><Text style={s.tripMetricValue}>{insights.score == null ? '—' : value}</Text><Text style={s.tripMetricUnit}>/100</Text></View>)}</View>
       <View style={s.tabs}>{['timeline', 'map', 'stats'].map(tab => <Pressable key={tab} onPress={() => setTripTab(tab)} style={[s.tab, tripTab === tab && s.tabActive]}><Text style={[s.tabText, tripTab === tab && s.tabTextActive]}>{tab[0].toUpperCase() + tab.slice(1)}</Text></Pressable>)}</View>
       {tripTab === 'timeline' && <TripEvents insights={insights} />}
-      {tripTab === 'map' && <View style={s.card}><Text style={s.h2}>Route privacy</Text><Text style={s.body}>This pilot deliberately does not retain route coordinates, so a real map cannot be reconstructed from the saved trip.</Text></View>}
+      {tripTab === 'map' && <View style={s.card}><Text style={s.h2}>Route privacy</Text><Text style={s.body}>This version does not retain route coordinates, so a real map cannot be reconstructed from the saved trip.</Text></View>}
       {tripTab === 'stats' && <View style={s.card}><Text style={s.h2}>Trip evidence</Text><View style={s.detailLine}><Text style={s.muted}>Reliable GPS coverage</Text><Text style={s.detailValue}>{Math.round(insights.reliable_coverage * 100)}%</Text></View><View style={s.detailLine}><Text style={s.muted}>Possible events</Text><Text style={s.detailValue}>{insights.events.length}</Text></View><View style={s.detailLine}><Text style={s.muted}>Motion samples</Text><Text style={s.detailValue}>{insights.motion_samples}</Text></View><View style={s.detailLine}><Text style={s.muted}>Gyroscope samples</Text><Text style={s.detailValue}>{insights.gyro_samples}</Text></View></View>}
       {latest?.clip?.uri && canReview && <ReviewClip trip={latest} onSave={updateLatest} onError={displayError} />}
     </>}
@@ -525,7 +526,7 @@ export default function App() {
     <View style={s.sectionHeading}><Text style={s.h2}>Recent Trip</Text>{latest && <Pressable onPress={() => setScreen('trips')}><Text style={s.link}>See All</Text></Pressable>}</View>
     {latest ? <Pressable onPress={() => setScreen('trip_details')} style={s.recentCard}><View style={s.miniMap}><View style={s.miniRoute} /><Text style={s.miniPin}>●</Text></View><View style={{ flex: 1 }}><Text style={s.tripDate}>{latest.demo ? 'SYNTHETIC DEMO' : new Date(latest.started_at_ms).toLocaleDateString()}</Text><Text style={s.recentTitle}>{latest.demo ? 'Interface preview trip' : 'Latest private trip'}</Text><Text style={s.muted}>{Math.round(stats.duration_seconds / 60)} min  •  {distanceKm.toFixed(1)} km</Text></View><Text style={s.chevron}>›</Text></Pressable>
       : <EmptyCard title="Your first drive starts here" body="Use the demo to review the complete interface, or prepare a real phone capture." />}
-    <View style={s.coachCard}><View style={s.coachBadge}><Text style={s.coachBadgeText}>AI</Text></View><View style={{ flex: 1 }}><Text style={s.coachTitle}>AI Coach Insight</Text><Text style={s.coachBody}>{coachText}</Text><Text style={s.coachNote}>Pilot feedback based on available phone evidence.</Text></View><Text style={s.coachArrow}>›</Text></View>
+    <View style={s.coachCard}><View style={s.coachBadge}><Text style={s.coachBadgeText}>AI</Text></View><View style={{ flex: 1 }}><Text style={s.coachTitle}>AI Coach Insight</Text><Text style={s.coachBody}>{coachText}</Text><Text style={s.coachNote}>Feedback based on available phone evidence.</Text></View><Text style={s.coachArrow}>›</Text></View>
     <Button title="Start a new drive" onPress={() => setScreen('capture')} />
     <Button title="Load interface demo" secondary disabled={busy || syncing || recording || listening} onPress={showDemo} />
     {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
@@ -539,7 +540,7 @@ export default function App() {
   </Page>;
 
   if (screen === 'insights') return <Page screen={screen} onChange={setScreen} title="Insights" {...menuProps}>
-    <View style={s.pageIntro}><Text style={s.pageTitle}>Driving insights</Text><Text style={s.pageSubtitle}>A transparent view of the evidence behind the pilot score.</Text></View>
+    <View style={s.pageIntro}><Text style={s.pageTitle}>Driving insights</Text><Text style={s.pageSubtitle}>A transparent view of the evidence behind the current phone-derived score.</Text></View>
     {!latest ? <EmptyCard title="Insights need a trip" body="Open the interface demo to preview this screen without a car." action="Load interface demo" onPress={showDemo} /> : <>
       <DrivingDashboard trip={latest} insights={insights} summary={stats} />
       <View style={s.card}><Text style={s.h2}>What the score means</Text><Text style={s.body}>The current score describes smoothness from reliable GPS speed and course intervals. Phone motion is supporting evidence until mount orientation is calibrated.</Text><Text style={s.muted}>{insights.methodology}</Text></View>
@@ -548,7 +549,7 @@ export default function App() {
   </Page>;
 
   return <Page screen="profile" onChange={setScreen} title="Profile" {...menuProps}>
-    <View style={s.profileHero}><View style={s.avatar}><Text style={s.avatarText}>DM</Text></View><View><Text style={s.profileName}>DriverMemory Pilot</Text><Text style={s.muted}>Private phone profile</Text></View></View>
+    <View style={s.profileHero}><View style={s.avatar}><Text style={s.avatarText}>DM</Text></View><View><Text style={s.profileName}>DriverMemory AI</Text><Text style={s.muted}>Private phone profile</Text></View></View>
     <View style={s.card}><Text style={s.h2}>App preferences</Text><Toggle label="Allow local motion and speed collection" value={consent} disabled={busy || syncing || listening} onChange={setConsent} /><Toggle label="Trip summary notifications" value={notificationsOn} onChange={setNotificationsOn} /></View>
     {latest && <View style={s.card}><Text style={s.eyebrow}>{latest.demo ? 'SYNTHETIC DEMO' : 'LATEST LOCAL TRIP'}</Text><Text style={s.h2}>Data controls</Text><Text style={s.body}>Choose a comfort preference, then export your portable profile or reviewed trip.</Text><View style={s.row}>{['gentle', 'balanced', 'responsive'].map(value => <Pressable key={value} onPress={() => setPace(value)} style={[s.chip, pace === value && s.selected]}><Text style={[s.small, pace === value && s.smallSelected]}>{value}</Text></Pressable>)}</View><Button title="Export portable profile" disabled={!canReview} onPress={() => exportValue(portableProfile(latest, { pace }), 'drivermemory-profile.json')} /><Button title="Export reviewed trip" secondary disabled={!canReview} onPress={() => exportValue(exportableTrip(latest), 'drivermemory-trip.json')} /></View>}
     {!recording && latest && <View style={s.card}><Text style={s.eyebrow}>SECURE SYNC</Text><Text style={s.h2}>Sync this reviewed trip</Text>
@@ -578,8 +579,12 @@ export default function App() {
       </>}
     </View>}
     <Button title="Revoke collection and delete local data" secondary onPress={erase} />
-    <Text style={s.footer}>DriverMemory is a descriptive pilot. It does not control a vehicle or provide a validated safety or insurance rating.</Text>
+    <Text style={s.footer}>DriverMemory provides descriptive phone-derived feedback. It does not control a vehicle or provide a validated safety or insurance rating.</Text>
   </Page>;
+}
+
+export default function App() {
+  return <SafeAreaProvider><StatusBar barStyle="dark-content" backgroundColor="#ffffff" /><DriverMemoryApp /></SafeAreaProvider>;
 }
 
 const s = StyleSheet.create({
