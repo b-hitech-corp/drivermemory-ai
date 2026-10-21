@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Platform, StatusBar, ScrollView, View, Text, Pressable, Switch, TextInput, StyleSheet, ImageBackground, Modal } from 'react-native';
+import { Alert, AppState, KeyboardAvoidingView, Platform, StatusBar, ScrollView, View, Text, Pressable, Switch, TextInput, StyleSheet, ImageBackground, Modal } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { VideoView, useVideoPlayer } from 'expo-video';
@@ -8,6 +8,7 @@ import { MotionGate, newTrip, demoTrip, summarize, drivingInsights, portableProf
 import { createMobileSession, deleteMobileAccount, fetchDriverProfile, revokeMobileConsent, syncPhoneTrip } from './src/api.mjs';
 import { deleteFirebaseUser, sendPasswordReset, signIn, signUp, validIdToken } from './src/auth.mjs';
 import { clearSession, loadSession, saveSession } from './src/session-store';
+import { loadOnboarding, saveOnboarding } from './src/onboarding-store';
 import appConfig from './app.json';
 
 // Public build-time configuration. Neither value is a secret.
@@ -141,7 +142,8 @@ function tripDistanceKm(value) {
 }
 
 function DriverMemoryApp() {
-  const [screen, setScreen] = useState('welcome'), [tripTab, setTripTab] = useState('timeline'), [drawerOpen, setDrawerOpen] = useState(false);
+  const [screen, setScreen] = useState('loading'), [tripTab, setTripTab] = useState('timeline'), [drawerOpen, setDrawerOpen] = useState(false);
+  const [onboardingStage, setOnboardingStage] = useState('welcome'), [guestPromptVisible, setGuestPromptVisible] = useState(true);
   const [setupCamera, setSetupCamera] = useState(false), [setupMotion, setSetupMotion] = useState(true), [setupLocation, setSetupLocation] = useState(true), [notificationsOn, setNotificationsOn] = useState(true);
   const [consent, setConsent] = useState(false), [parked, setParked] = useState(false);
   const [phoneMounted, setPhoneMounted] = useState(false);
@@ -152,7 +154,8 @@ function DriverMemoryApp() {
   const [count, setCount] = useState(0), [latest, setLatest] = useState(null), [mode, setMode] = useState('human');
   const [cameraOn, setCameraOn] = useState(false), [cameraReady, setCameraReady] = useState(false), [cameraPermission, requestCamera] = useCameraPermissions();
   const [pace, setPace] = useState('balanced');
-  const [account, setAccount] = useState(null), [email, setEmail] = useState(''), [password, setPassword] = useState(''), [authBusy, setAuthBusy] = useState(false);
+  const [account, setAccount] = useState(null), [email, setEmail] = useState(''), [password, setPassword] = useState(''), [confirmPassword, setConfirmPassword] = useState(''), [authBusy, setAuthBusy] = useState(false);
+  const [authMode, setAuthMode] = useState('signup'), [authReturn, setAuthReturn] = useState('account_choice');
   const [shareConsent, setShareConsent] = useState(false);
   const [syncing, setSyncing] = useState(false), [syncResult, setSyncResult] = useState(null), [serverProfile, setServerProfile] = useState(null);
   const [now, setNow] = useState(Date.now());
@@ -199,8 +202,38 @@ function DriverMemoryApp() {
   useEffect(() => {
     mounted.current = true;
     const loadEpoch = privacyEpoch.current;
-    loadSession().then(saved => { if (mounted.current && saved) { accountRef.current = saved; setAccount(saved); } });
-    persist(loadLatest).then(t => { if (mounted.current && privacyEpoch.current === loadEpoch) setLatest(t); }).catch(displayError);
+    Promise.all([loadSession(), persist(loadLatest).catch(error => { displayError(error); return null; }), loadOnboarding()]).then(([saved, savedTrip, onboarding]) => {
+      if (!mounted.current || privacyEpoch.current !== loadEpoch) return;
+      if (saved) { accountRef.current = saved; setAccount(saved); }
+      setLatest(savedTrip);
+      setGuestPromptVisible(!saved);
+      let stage = onboarding.stage;
+      // Existing installations predate the onboarding marker. A saved account
+      // or trip proves that the user has already passed the welcome screen.
+      if (stage === 'welcome' && (saved || savedTrip)) {
+        stage = 'complete';
+        void saveOnboarding({ stage, shareConsent: onboarding.shareConsent }).catch(() => {});
+      } else if (stage === 'welcome') {
+        // Show the welcome artwork once. If the app is closed immediately,
+        // resume at the account choice instead of replaying Get Started.
+        stage = 'account';
+        void saveOnboarding({ stage, shareConsent: onboarding.shareConsent }).catch(() => {});
+        setOnboardingStage(stage);
+        setShareConsent(onboarding.shareConsent);
+        setScreen('welcome');
+        return;
+      } else if (stage === 'account' && saved) {
+        // Authentication can finish just before the onboarding marker write.
+        stage = 'setup';
+        void saveOnboarding({ stage, shareConsent: onboarding.shareConsent }).catch(() => {});
+      }
+      setOnboardingStage(stage);
+      setShareConsent(onboarding.shareConsent);
+      setScreen(stage === 'welcome' ? 'welcome' : stage === 'account' ? 'account_choice' : stage === 'setup' ? 'setup' : 'home');
+    }).catch(error => {
+      displayError(error);
+      if (mounted.current) setScreen('welcome');
+    });
     const timer = setInterval(() => setNow(Date.now()), 1000);
     const interrupt = event => {
       if (event !== 'active') {
@@ -216,6 +249,28 @@ function DriverMemoryApp() {
     const blurSubscription = AppState.addEventListener('blur', () => interrupt('blur'));
     return () => { mounted.current = false; captureEpoch.current++; privacyEpoch.current++; captureAbort.current?.abort(); syncAbort.current?.abort(); clearInterval(timer); subscription.remove(); blurSubscription.remove(); stopCapture.current?.(); camera.current?.stopRecording(); };
   }, []);
+
+  function rememberOnboarding(stage, nextScreen, nextShareConsent = shareConsent) {
+    setOnboardingStage(stage);
+    setShareConsent(nextShareConsent);
+    setScreen(nextScreen);
+    void saveOnboarding({ stage, shareConsent: nextShareConsent }).catch(displayError);
+  }
+
+  function updateSharePreference(value) {
+    setShareConsent(value);
+    deviceSession.current = null;
+    void saveOnboarding({ stage: onboardingStage, shareConsent: value }).catch(displayError);
+  }
+
+  function openAuth(mode, returnTo = 'profile') {
+    setAuthMode(mode);
+    setAuthReturn(returnTo);
+    setPassword('');
+    setConfirmPassword('');
+    setError('');
+    setScreen('auth');
+  }
 
   async function detect() {
     if (!consent || !parked || busy || syncing || erasing.current) return;
@@ -278,6 +333,7 @@ function DriverMemoryApp() {
     privacyEpoch.current++; captureAbort.current?.abort(); syncAbort.current?.abort(); syncAbort.current = null;
     deviceSession.current = null;
     setConsent(false); setShareConsent(false); setPhoneMounted(false); setCameraOn(false); setLatest(null); setSyncing(false); setSyncResult(null); setServerProfile(null);
+    void saveOnboarding({ stage: 'complete', shareConsent: false }).catch(() => {});
     let serverRevoked = false;
     if (accountRef.current && API_ORIGIN) {
       try { const idToken = await freshIdToken(); await revokeMobileConsent({ apiOrigin: API_ORIGIN, idToken }); serverRevoked = true; }
@@ -368,10 +424,16 @@ function DriverMemoryApp() {
     if (authBusy) return;
     setAuthBusy(true); setError('');
     try {
+      if (kind === 'signup' && password !== confirmPassword) throw new Error('Passwords do not match.');
       const session = await (kind === 'signup' ? signUp : signIn)({ apiKey: FIREBASE_API_KEY, email, password });
       await saveSession(session);
       accountRef.current = session; deviceSession.current = null;
-      if (mounted.current) { setAccount(session); setPassword(''); setStatus(kind === 'signup' ? 'Account created. You are signed in.' : 'Signed in.'); }
+      if (mounted.current) {
+        setAccount(session); setPassword(''); setConfirmPassword(''); setGuestPromptVisible(false);
+        setStatus(kind === 'signup' ? 'Account created. You are signed in.' : 'Signed in.');
+        const completingFirstRun = authReturn === 'account_choice';
+        rememberOnboarding(completingFirstRun ? 'setup' : 'complete', completingFirstRun ? 'setup' : authReturn, shareConsent);
+      }
     } catch (e) { displayError(e); }
     finally { if (mounted.current) setAuthBusy(false); }
   }
@@ -382,7 +444,8 @@ function DriverMemoryApp() {
   async function signOut() {
     syncAbort.current?.abort(); syncAbort.current = null; deviceSession.current = null; accountRef.current = null;
     await clearSession().catch(() => {});
-    setAccount(null); setShareConsent(false); setSyncResult(null); setServerProfile(null); setStatus('Signed out.');
+    setAccount(null); setShareConsent(false); setGuestPromptVisible(true); setSyncResult(null); setServerProfile(null); setStatus('Signed out.');
+    void saveOnboarding({ stage: 'complete', shareConsent: false }).catch(() => {});
   }
   async function deleteAccount() {
     if (!accountRef.current || authBusy) return;
@@ -414,7 +477,7 @@ function DriverMemoryApp() {
         else displayError('Camera permission declined. You can still use GPS and motion sensors.');
       }
     } catch (e) { displayError(e); }
-    finally { if (mounted.current) { setBusy(false); setScreen('home'); } }
+    finally { if (mounted.current) { setBusy(false); rememberOnboarding('complete', 'home', shareConsent); } }
   }
   function showDemo() {
     if (busy || syncing || recording || listening || erasing.current) return;
@@ -437,20 +500,70 @@ function DriverMemoryApp() {
       ? `Your braking smoothness is your strongest signal at ${insights.components.braking}/100.`
       : `Your acceleration smoothness is your strongest signal at ${insights.components.acceleration}/100.`;
 
+  if (screen === 'loading') return <SafeAreaView style={s.loadingScreen}>
+    <View style={s.loadingMark}><Text style={s.loadingMarkText}>DRM</Text></View>
+    <Text style={s.loadingBrand}>DriverMemory AI</Text>
+  </SafeAreaView>;
+
   if (screen === 'welcome') return <SafeAreaView style={s.welcome}>
     <View style={s.welcomeBrand}><Text style={s.logoDark}>DRM</Text><Text style={s.logoBlue}>Ai</Text><Text style={s.logoCaption}>DriverMemory AI</Text></View>
     <View style={s.welcomeCopy}><Text style={s.welcomeTitle}>Drive Smarter</Text><Text style={s.welcomeSubtitle}>Your Driving Memory.{ '\n' }Powered by AI.</Text>
       <Text style={s.welcomeBody}>DriverMemory remembers your drives, uncovers useful patterns, and helps you understand your driving.</Text></View>
     <ImageBackground source={require('./assets/onboarding-car-wide.png')} resizeMode="cover" style={s.roadScene} imageStyle={s.roadImage}><View style={s.roadShade} /></ImageBackground>
-    <View style={s.welcomeFooter}><Button title="Get Started  →" onPress={() => setScreen('setup')} />
+    <View style={s.welcomeFooter}><Button title="Get Started  →" onPress={() => rememberOnboarding('account', 'account_choice', shareConsent)} />
       <View style={s.dots}><View style={s.dotActive} /><View style={s.dot} /><View style={s.dot} /></View>
       <Text style={s.welcomeTagline}>SAFER DRIVERS. BRIGHTER JOURNEYS.</Text></View>
   </SafeAreaView>;
 
-  if (screen === 'setup') return <SafeAreaView style={s.safe}>
-    <View style={s.setupHeader}><Pressable onPress={() => setScreen('welcome')}><Text style={s.backText}>‹</Text></Pressable>
+  if (screen === 'account_choice') return <SafeAreaView style={s.onboardingScreen}>
+    <View style={s.setupHeader}><Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={() => setScreen('welcome')}><Text style={s.backText}>‹</Text></Pressable>
       <View style={s.progress}><View style={s.progressActive} /><View style={s.progressIdle} /><View style={s.progressIdle} /></View>
-      <Pressable onPress={() => { setConsent(false); setCameraOn(false); setScreen('home'); }}><Text style={s.skipText}>Skip</Text></Pressable></View>
+      <Pressable accessibilityRole="button" onPress={() => rememberOnboarding('setup', 'setup', false)}><Text style={s.skipText}>Skip</Text></Pressable></View>
+    <ScrollView contentContainerStyle={s.accountChoicePage}>
+      <View style={s.accountHero}><Text style={s.accountEyebrow}>YOUR DRIVING MEMORY</Text><Text style={s.accountHeroTitle}>Choose how you want to begin</Text><Text style={s.accountHeroBody}>You can create an account now or explore DriverMemory first. Recording a trip does not require an account.</Text></View>
+
+      <View style={s.syncChoiceCard}><Text style={s.h2}>What happens to my trips?</Text><Text style={s.muted}>Choose your initial preference. You can change it later in Profile.</Text>
+        <Pressable accessibilityRole="radio" accessibilityState={{ checked: !shareConsent }} onPress={() => updateSharePreference(false)} style={[s.dataChoice, !shareConsent && s.dataChoiceSelected]}>
+          <View style={[s.radioOuter, !shareConsent && s.radioOuterSelected]}>{!shareConsent && <View style={s.radioInner} />}</View><View style={{ flex: 1 }}><Text style={s.dataChoiceTitle}>Keep trips on this phone</Text><Text style={s.dataChoiceBody}>Your reviewed driving data stays local until you decide otherwise.</Text></View>
+        </Pressable>
+        <Pressable accessibilityRole="radio" accessibilityState={{ checked: shareConsent }} onPress={() => updateSharePreference(true)} style={[s.dataChoice, shareConsent && s.dataChoiceSelected]}>
+          <View style={[s.radioOuter, shareConsent && s.radioOuterSelected]}>{shareConsent && <View style={s.radioInner} />}</View><View style={{ flex: 1 }}><Text style={s.dataChoiceTitle}>Allow secure trip sync</Text><Text style={s.dataChoiceBody}>Only trips you review and manually sync are sent. This version sends timing, speed, GPS accuracy and heading, without route coordinates or video.</Text></View>
+        </Pressable>
+      </View>
+
+      <View style={s.accountActions}><Button title="Create my account" onPress={() => openAuth('signup', 'account_choice')} />
+        <Button title="I already have an account" secondary onPress={() => openAuth('signin', 'account_choice')} />
+        <Pressable accessibilityRole="button" onPress={() => rememberOnboarding('setup', 'setup', false)} style={s.textButton}><Text style={s.textButtonTitle}>Explore without an account</Text><Text style={s.textButtonCaption}>You can create one later from Home or Profile.</Text></Pressable>
+      </View>
+    </ScrollView>
+  </SafeAreaView>;
+
+  if (screen === 'auth') return <SafeAreaView style={s.authScreen}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <View style={s.authHeader}><Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={() => { setError(''); setScreen(authReturn); }} style={s.authBack}><Text style={s.backText}>‹</Text></Pressable><Text style={s.authHeaderBrand}>DRM <Text style={s.logoBlueSmall}>Ai</Text></Text><View style={s.authBack} /></View>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.authPage}>
+        <View style={s.authIntro}><View style={s.authIcon}><Text style={s.authIconText}>{authMode === 'signup' ? '+' : '→'}</Text></View><Text style={s.authTitle}>{authMode === 'signup' ? 'Create your account' : 'Welcome back'}</Text><Text style={s.authSubtitle}>{authMode === 'signup' ? 'Save your identity and build a private driving profile across devices.' : 'Sign in to access your DriverMemory profile and sync controls.'}</Text></View>
+        <View style={s.authCard}>
+          <Text style={s.fieldLabel}>Email address</Text>
+          <TextInput accessibilityLabel="Email" value={email} onChangeText={setEmail} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" textContentType="emailAddress" autoComplete="email" placeholder="you@example.com" placeholderTextColor="#8a96a8" style={s.authInput} />
+          <Text style={s.fieldLabel}>Password</Text>
+          <TextInput accessibilityLabel="Password" value={password} onChangeText={setPassword} secureTextEntry textContentType={authMode === 'signup' ? 'newPassword' : 'password'} autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'} placeholder="At least 8 characters" placeholderTextColor="#8a96a8" style={s.authInput} />
+          {authMode === 'signup' && <><Text style={s.fieldLabel}>Confirm password</Text><TextInput accessibilityLabel="Confirm password" value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry textContentType="newPassword" autoComplete="new-password" placeholder="Enter your password again" placeholderTextColor="#8a96a8" style={s.authInput} /></>}
+          <View style={s.authConsentRow}><View style={[s.authConsentIcon, shareConsent && s.authConsentIconActive]}><Text style={[s.authConsentIconText, shareConsent && s.authConsentIconTextActive]}>{shareConsent ? '✓' : '⌂'}</Text></View><View style={{ flex: 1 }}><Text style={s.authConsentTitle}>{shareConsent ? 'Manual trip sync enabled' : 'Local trips only'}</Text><Text style={s.authConsentBody}>{shareConsent ? 'Nothing uploads automatically. You choose Sync after reviewing a trip.' : 'You can enable secure sync later from Profile.'}</Text></View></View>
+          {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
+          <Button title={authBusy ? 'Please wait…' : authMode === 'signup' ? 'Create account' : 'Sign in'} disabled={authBusy || !FIREBASE_API_KEY} onPress={() => authenticate(authMode)} />
+          {authMode === 'signin' && <Pressable accessibilityRole="button" disabled={authBusy} onPress={resetPassword} style={s.forgotButton}><Text style={s.forgotText}>Forgot password?</Text></Pressable>}
+        </View>
+        <Pressable accessibilityRole="button" onPress={() => { setError(''); setPassword(''); setConfirmPassword(''); setAuthMode(authMode === 'signup' ? 'signin' : 'signup'); }} style={s.authSwitch}><Text style={s.authSwitchText}>{authMode === 'signup' ? 'Already have an account? ' : 'New to DriverMemory? '}<Text style={s.authSwitchLink}>{authMode === 'signup' ? 'Sign in' : 'Create account'}</Text></Text></Pressable>
+        <Text style={s.authLegal}>Your email is used for authentication. Trips remain private unless you explicitly enable sharing and sync a reviewed trip.</Text>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  </SafeAreaView>;
+
+  if (screen === 'setup') return <SafeAreaView style={s.safe}>
+    <View style={s.setupHeader}><Pressable onPress={() => rememberOnboarding('account', 'account_choice', shareConsent)}><Text style={s.backText}>‹</Text></Pressable>
+      <View style={s.progress}><View style={s.progressActive} /><View style={s.progressActive} /><View style={s.progressIdle} /></View>
+      <Pressable onPress={() => { setConsent(false); setCameraOn(false); rememberOnboarding('complete', 'home', shareConsent); }}><Text style={s.skipText}>Skip</Text></Pressable></View>
     <ScrollView contentContainerStyle={s.setupPage}>
       <Text style={s.setupTitle}>Let’s get you set up</Text><Text style={s.setupSubtitle}>Choose the features you want to use. System permission prompts appear when needed.</Text>
       <PermissionRow icon="▣" title="Camera" description="Optional silent road clip for manual review." value={setupCamera} onChange={setSetupCamera} />
@@ -521,6 +634,10 @@ function DriverMemoryApp() {
   </Page>;
 
   if (screen === 'home') return <Page screen={screen} onChange={setScreen} {...menuProps}>
+    {!account && guestPromptVisible && <View style={s.guestPrompt}>
+      <View style={s.guestPromptTop}><View style={s.guestPromptIcon}><Text style={s.guestPromptIconText}>DM</Text></View><View style={{ flex: 1 }}><Text style={s.guestPromptTitle}>Save your driving memory</Text><Text style={s.guestPromptBody}>Create an account when you are ready to sync reviewed trips and build your profile.</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Dismiss account reminder" onPress={() => setGuestPromptVisible(false)} style={s.guestPromptClose}><Text style={s.guestPromptCloseText}>×</Text></Pressable></View>
+      <View style={s.guestPromptActions}><Pressable accessibilityRole="button" onPress={() => openAuth('signup', 'home')} style={s.guestPromptPrimary}><Text style={s.guestPromptPrimaryText}>Create account</Text></Pressable><Pressable accessibilityRole="button" onPress={() => openAuth('signin', 'home')} style={s.guestPromptSecondary}><Text style={s.guestPromptSecondaryText}>Sign in</Text></Pressable></View>
+    </View>}
     <DrivingDashboard trip={latest} insights={insights} summary={stats} />
     <View style={s.quickStats}><View style={s.quickStat}><Text style={s.quickValue}>{latest ? 1 : 0}</Text><Text style={s.quickLabel}>Trips this week</Text></View><View style={s.quickStat}><Text style={s.quickValue}>{distanceKm.toFixed(1)}</Text><Text style={s.quickLabel}>Kilometres</Text></View><View style={s.quickStat}><Text style={s.quickValue}>{stats ? `${Math.round(stats.duration_seconds / 60)}m` : '0m'}</Text><Text style={s.quickLabel}>Drive time</Text></View></View>
     <View style={s.sectionHeading}><Text style={s.h2}>Recent Trip</Text>{latest && <Pressable onPress={() => setScreen('trips')}><Text style={s.link}>See All</Text></Pressable>}</View>
@@ -556,7 +673,7 @@ function DriverMemoryApp() {
       <Text style={s.body}>Sends only trip timing plus each sample's speed, GPS accuracy and heading. No route coordinates, video, IMU axes or notes leave your phone.</Text>
       {!account && <Text style={s.muted}>Sign in below to sync trips and build your server-side DriverMemory profile.</Text>}
       {!API_ORIGIN && <Text style={s.muted}>Sync is not configured in this build.</Text>}
-      <Toggle label="Share my synced trips with DriverMemory to build my driving profile" value={shareConsent} disabled={!account || syncing} onChange={value => { setShareConsent(value); deviceSession.current = null; }} />
+      <Toggle label="Share my synced trips with DriverMemory to build my driving profile" value={shareConsent} disabled={!account || syncing} onChange={updateSharePreference} />
       <Button title={syncing ? 'Syncing securely...' : 'Sync latest reviewed trip'} disabled={!canSync || syncing} onPress={syncLatest} />
       {latest.role !== 'driver' && <Text style={s.muted}>This trip is excluded as passenger/unconfirmed data and cannot be synced as driver behavior.</Text>}
       {syncResult && <Text style={s.muted}>Last sync: {syncResult.accepted_samples} trust-approved samples in this trip; {syncResult.total_samples} stored for your profile. Retrying the same trip is safe.</Text>}
@@ -569,13 +686,10 @@ function DriverMemoryApp() {
         <Button title="Sign out" secondary disabled={authBusy || syncing} onPress={signOut} />
         <Button title={authBusy ? 'Deleting...' : 'Delete my account'} secondary disabled={authBusy || syncing} onPress={confirmDeleteAccount} />
       </> : <>
-        <Text style={s.h2}>Sign in to sync</Text>
-        <Text style={s.muted}>Your email is used only to sign in. DriverMemory stores your trips under a pseudonymous ID.</Text>
-        <TextInput accessibilityLabel="Email" value={email} onChangeText={setEmail} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" textContentType="emailAddress" autoComplete="email" placeholder="you@example.com" placeholderTextColor="#66717d" style={s.input} />
-        <TextInput accessibilityLabel="Password" value={password} onChangeText={setPassword} secureTextEntry textContentType="password" autoComplete="password" placeholder="Password (8+ characters)" placeholderTextColor="#66717d" style={s.input} />
-        <Button title={authBusy ? 'Please wait...' : 'Sign in'} disabled={authBusy || !FIREBASE_API_KEY} onPress={() => authenticate('signin')} />
-        <Button title="Create account" secondary disabled={authBusy || !FIREBASE_API_KEY} onPress={() => authenticate('signup')} />
-        <Button title="Forgot password" secondary disabled={authBusy || !FIREBASE_API_KEY} onPress={resetPassword} />
+        <Text style={s.h2}>Your account</Text>
+        <Text style={s.muted}>Create an account to sync reviewed trips and keep a pseudonymous DriverMemory profile. You can continue recording locally without one.</Text>
+        <Button title="Create account" disabled={authBusy || !FIREBASE_API_KEY} onPress={() => openAuth('signup', 'profile')} />
+        <Button title="Sign in" secondary disabled={authBusy || !FIREBASE_API_KEY} onPress={() => openAuth('signin', 'profile')} />
       </>}
     </View>}
     <Button title="Revoke collection and delete local data" secondary onPress={erase} />
@@ -635,6 +749,11 @@ const s = StyleSheet.create({
   footer: { color: '#7e8999', fontSize: 11, lineHeight: 18, textAlign: 'center', paddingVertical: 12 },
   camera: { height: 220, width: '100%', borderRadius: 14, overflow: 'hidden' },
 
+  loadingScreen: { flex: 1, backgroundColor: '#f8fbff', alignItems: 'center', justifyContent: 'center' },
+  loadingMark: { width: 76, height: 76, borderRadius: 24, backgroundColor: '#0d1d32', alignItems: 'center', justifyContent: 'center', shadowColor: '#0878ff', shadowOpacity: 0.18, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 5 },
+  loadingMarkText: { color: '#fff', fontSize: 21, fontWeight: '900', fontStyle: 'italic' },
+  loadingBrand: { color: '#506077', fontSize: 13, fontWeight: '700', letterSpacing: 1.2, marginTop: 15 },
+
   dashboard: { backgroundColor: '#101c2c', borderColor: '#203a5c', borderWidth: 1, borderRadius: 22, padding: 18, gap: 14, shadowColor: '#07101d', shadowOpacity: 0.2, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 5 },
   dashboardHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   dashboardEyebrow: { color: '#72aefc', fontSize: 9, letterSpacing: 1.7, fontWeight: '800' },
@@ -668,6 +787,53 @@ const s = StyleSheet.create({
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#56616d' },
   welcomeTagline: { color: '#9ba6b2', fontSize: 8, letterSpacing: 2.2, textAlign: 'center' },
 
+  onboardingScreen: { flex: 1, backgroundColor: '#f5f7fb' },
+  accountChoicePage: { padding: 20, paddingBottom: 36, gap: 16 },
+  accountHero: { backgroundColor: '#101c2c', borderRadius: 24, padding: 23, shadowColor: '#07101d', shadowOpacity: 0.17, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 4 },
+  accountEyebrow: { color: '#71adfc', fontSize: 9, letterSpacing: 1.8, fontWeight: '800' },
+  accountHeroTitle: { color: '#fff', fontSize: 27, lineHeight: 34, fontWeight: '850', letterSpacing: -0.5, marginTop: 8 },
+  accountHeroBody: { color: '#b8c6d8', fontSize: 13, lineHeight: 20, marginTop: 10 },
+  syncChoiceCard: { backgroundColor: '#fff', borderColor: '#e0e7ef', borderWidth: 1, borderRadius: 21, padding: 17, gap: 11 },
+  dataChoice: { borderColor: '#dce4ee', borderWidth: 1, borderRadius: 16, padding: 14, flexDirection: 'row', alignItems: 'flex-start', gap: 12, backgroundColor: '#fbfcfe' },
+  dataChoiceSelected: { borderColor: '#0878ff', borderWidth: 2, backgroundColor: '#edf6ff', padding: 13 },
+  radioOuter: { width: 21, height: 21, borderRadius: 11, borderColor: '#a8b4c4', borderWidth: 2, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
+  radioOuterSelected: { borderColor: '#0878ff' },
+  radioInner: { width: 11, height: 11, borderRadius: 6, backgroundColor: '#0878ff' },
+  dataChoiceTitle: { color: '#172033', fontSize: 14, fontWeight: '750' },
+  dataChoiceBody: { color: '#6d7a8d', fontSize: 11, lineHeight: 17, marginTop: 4 },
+  accountActions: { gap: 6 },
+  textButton: { alignItems: 'center', padding: 14 },
+  textButtonTitle: { color: '#17304f', fontSize: 14, fontWeight: '750' },
+  textButtonCaption: { color: '#7b8797', fontSize: 10, marginTop: 4 },
+
+  authScreen: { flex: 1, backgroundColor: '#f5f7fb' },
+  authHeader: { minHeight: 62, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#fff', borderBottomColor: '#e8edf4', borderBottomWidth: 1 },
+  authBack: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  authHeaderBrand: { color: '#0b1424', fontSize: 20, fontWeight: '900', fontStyle: 'italic' },
+  logoBlueSmall: { color: '#0878ff' },
+  authPage: { padding: 20, paddingBottom: 40 },
+  authIntro: { alignItems: 'center', paddingTop: 12, paddingHorizontal: 14, paddingBottom: 21 },
+  authIcon: { width: 60, height: 60, borderRadius: 20, backgroundColor: '#e9f3ff', alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
+  authIconText: { color: '#0878ff', fontSize: 27, fontWeight: '800' },
+  authTitle: { color: '#101828', fontSize: 29, fontWeight: '850', letterSpacing: -0.6, textAlign: 'center' },
+  authSubtitle: { color: '#6d7a8d', fontSize: 13, lineHeight: 20, textAlign: 'center', marginTop: 8 },
+  authCard: { backgroundColor: '#fff', borderColor: '#e0e7ef', borderWidth: 1, borderRadius: 22, padding: 18, gap: 9, shadowColor: '#15233d', shadowOpacity: 0.06, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 2 },
+  fieldLabel: { color: '#26364b', fontSize: 11, fontWeight: '750', marginTop: 4 },
+  authInput: { minHeight: 51, borderColor: '#d5deea', borderWidth: 1, paddingHorizontal: 14, color: '#101828', backgroundColor: '#f8fafc', borderRadius: 13, fontSize: 14 },
+  authConsentRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 11, backgroundColor: '#f3f7fb', borderRadius: 14, padding: 12, marginTop: 5 },
+  authConsentIcon: { width: 30, height: 30, borderRadius: 10, backgroundColor: '#e2e8f0', alignItems: 'center', justifyContent: 'center' },
+  authConsentIconActive: { backgroundColor: '#dceeff' },
+  authConsentIconText: { color: '#68778b', fontSize: 14, fontWeight: '800' },
+  authConsentIconTextActive: { color: '#0878ff' },
+  authConsentTitle: { color: '#26364b', fontSize: 12, fontWeight: '750' },
+  authConsentBody: { color: '#758195', fontSize: 10, lineHeight: 15, marginTop: 3 },
+  forgotButton: { alignItems: 'center', padding: 10 },
+  forgotText: { color: '#0878ff', fontSize: 12, fontWeight: '700' },
+  authSwitch: { padding: 18, alignItems: 'center' },
+  authSwitchText: { color: '#69768a', fontSize: 13 },
+  authSwitchLink: { color: '#0878ff', fontWeight: '800' },
+  authLegal: { color: '#8994a4', fontSize: 10, lineHeight: 16, textAlign: 'center', paddingHorizontal: 18 },
+
   setupHeader: { minHeight: 62, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#fff' },
   backText: { color: '#111827', fontSize: 34, lineHeight: 38 },
   skipText: { color: '#5d6878', fontSize: 14 },
@@ -684,6 +850,20 @@ const s = StyleSheet.create({
   permissionTitle: { color: '#141d2c', fontSize: 15, fontWeight: '750' },
   permissionDescription: { color: '#748196', fontSize: 11, lineHeight: 16, marginTop: 3 },
   privacyBanner: { backgroundColor: '#eef3f7', borderRadius: 16, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
+
+  guestPrompt: { backgroundColor: '#edf6ff', borderColor: '#cfe4ff', borderWidth: 1, borderRadius: 19, padding: 15, gap: 13 },
+  guestPromptTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
+  guestPromptIcon: { width: 40, height: 40, borderRadius: 13, backgroundColor: '#0878ff', alignItems: 'center', justifyContent: 'center' },
+  guestPromptIconText: { color: '#fff', fontSize: 11, fontWeight: '850' },
+  guestPromptTitle: { color: '#17304f', fontSize: 14, fontWeight: '800' },
+  guestPromptBody: { color: '#5e7188', fontSize: 10, lineHeight: 15, marginTop: 3 },
+  guestPromptClose: { width: 27, height: 27, borderRadius: 14, backgroundColor: '#dcecff', alignItems: 'center', justifyContent: 'center' },
+  guestPromptCloseText: { color: '#47617e', fontSize: 18, lineHeight: 20 },
+  guestPromptActions: { flexDirection: 'row', gap: 9 },
+  guestPromptPrimary: { flex: 1, backgroundColor: '#0878ff', borderRadius: 11, paddingVertical: 11, alignItems: 'center' },
+  guestPromptPrimaryText: { color: '#fff', fontSize: 11, fontWeight: '750' },
+  guestPromptSecondary: { flex: 1, backgroundColor: '#fff', borderColor: '#c9d9ec', borderWidth: 1, borderRadius: 11, paddingVertical: 11, alignItems: 'center' },
+  guestPromptSecondaryText: { color: '#17304f', fontSize: 11, fontWeight: '750' },
 
   quickStats: { flexDirection: 'row', gap: 9 },
   quickStat: { flex: 1, backgroundColor: '#fff', borderColor: '#e2e8f0', borderWidth: 1, borderRadius: 15, padding: 13 },
