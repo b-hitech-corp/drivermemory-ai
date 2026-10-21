@@ -30,9 +30,12 @@ its preview/validation logic with the native app.
 ## Measurement design
 
 DeviceMotion acceleration is in m/s^2 in phone axes; Gyroscope uses rad/s.
-Sensors are subscribed at approximately 10 Hz, but this first pilot retains
-only the latest fresh IMU observation attached to each location callback
-(roughly 1 Hz, platform-dependent). It is not a high-frequency raw IMU logger.
+Sensors are subscribed at approximately 10 Hz. The app retains the latest fresh
+vectors plus a bounded per-GPS-window summary containing sensor counts and peak
+magnitudes. It does not retain a high-frequency raw IMU stream. A driver must
+confirm before capture that the phone is fixed in its support and will not be
+handled during the trip. This confirmation is self-reported, not hardware
+attestation.
 The schema never calls phone movement an accelerator-pedal measurement.
 
 Speed differences estimate path-longitudinal acceleration. Speed multiplied
@@ -49,6 +52,10 @@ which lane a traffic light governs. Roles/modes here are self-reported; exports
 are unsigned and can be edited. Demo labeling is a safeguard, not tamper-proof
 attestation. Pedals, headway, true vehicle-frame acceleration, legal speed
 limits, road/weather context, and driver identity are not observed reliably.
+Even on a fixed support, phone axes require mount-orientation calibration before
+they can be treated as vehicle longitudinal/lateral axes. The pilot therefore
+uses GPS speed/course as the scoring reference and displays IMU peaks as separate
+supporting evidence until physical-device calibration is completed.
 Camera/sensor alignment uses the device clock around recordAsync; exact first
 frame alignment and monotonic clock calibration are not implemented.
 
@@ -104,11 +111,11 @@ user-entered assumption, never a promised or currently available discount.
 ## Primary technical references
 
 - Expo SDK compatibility: https://docs.expo.dev/versions/latest/
-- SDK 55 dependency manifest: https://github.com/expo/expo/blob/sdk-55/packages/expo/bundledNativeModules.json
-- DeviceMotion axes and units: https://docs.expo.dev/versions/v55.0.0/sdk/devicemotion/
-- Gyroscope: https://docs.expo.dev/versions/v55.0.0/sdk/gyroscope/
-- Camera and local recording: https://docs.expo.dev/versions/v55.0.0/sdk/camera/
-- Location and foreground/background limitations: https://docs.expo.dev/versions/v55.0.0/sdk/location/
+- SDK 57 dependency manifest: https://github.com/expo/expo/blob/sdk-57/packages/expo/bundledNativeModules.json
+- DeviceMotion axes and units: https://docs.expo.dev/versions/v57.0.0/sdk/devicemotion/
+- Gyroscope: https://docs.expo.dev/versions/v57.0.0/sdk/gyroscope/
+- Camera and local recording: https://docs.expo.dev/versions/v57.0.0/sdk/camera/
+- Location and foreground/background limitations: https://docs.expo.dev/versions/v57.0.0/sdk/location/
 - Apple activity classification: https://developer.apple.com/documentation/coremotion/cmmotionactivity
 
 These references describe platform interfaces, not evidence that this pilot's

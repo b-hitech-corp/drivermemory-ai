@@ -13,19 +13,21 @@
     "bundle:android": "expo export --platform android --output-dir dist-android"
   },
   "dependencies": {
-    "expo": "~55.0.0",
-    "expo-camera": "~55.0.23",
-    "expo-crypto": "~55.0.19",
-    "expo-file-system": "~55.0.26",
-    "expo-location": "~55.1.14",
-    "expo-sensors": "~55.0.19",
-    "expo-sharing": "~55.0.24",
-    "expo-video": "~55.0.21",
-    "react": "19.2.0",
-    "react-native": "0.83.10"
+    "expo": "~57.0.30",
+    "expo-camera": "~57.0.6",
+    "expo-crypto": "~57.0.4",
+    "expo-file-system": "~57.0.7",
+    "expo-location": "~57.0.21",
+    "expo-sensors": "~57.0.3",
+    "expo-sharing": "~57.0.23",
+    "expo-video": "~57.0.5",
+    "react": "19.2.3",
+    "react-native": "0.86.3"
   },
   "devDependencies": {
-    "eas-cli": "23.2.0"
+    "eas-cli": "25.2.0"
   },
-  "engines": { "node": ">=22.13.0" }
+  "engines": {
+    "node": ">=22.13.0"
+  }
 }

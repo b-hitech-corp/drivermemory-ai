@@ -85,6 +85,24 @@ test('stale IMU readings are omitted', async () => {
   const end = await captureSession(g.adapters, g.options); g.listeners.motion({ acceleration: { x: 1, y: 0, z: 0 } });
   time = 4000; g.listeners.location(location); end(); assert.equal(g.fixes[0].accel_phone_mps2, null);
 });
+test('summarizes all fixed-phone sensor readings between GPS fixes', async () => {
+  let time = 1000; const f = fixture(); f.adapters.now = () => time;
+  const stop = await captureSession(f.adapters, f.options);
+  f.listeners.motion({ acceleration: { x: 1, y: 0, z: 0 } });
+  time = 1050; f.listeners.motion({ acceleration: { x: 3, y: 4, z: 0 } });
+  time = 1100; f.listeners.gyro({ x: 0, y: 0, z: 0.4 });
+  time = 2000; f.listeners.location(location); stop();
+  assert.deepEqual(f.fixes[0].imu_window, { started_at_ms: 1000, ended_at_ms: 2000,
+    accel_samples: 2, gyro_samples: 1, accel_peak_mps2: 5, gyro_peak_rad_s: 0.4 });
+});
+test('labels motion callbacks so the app can show a live sensor diagnostic', async () => {
+  const f = fixture(), stop = await captureSession(f.adapters, f.options);
+  f.listeners.motion({ acceleration: { x: 1, y: 0, z: 0 } });
+  f.listeners.gyro({ x: 0, y: 0, z: 0.2 });
+  stop();
+  assert.equal(f.motions[0][3], 'accelerometer');
+  assert.equal(f.motions[1][3], 'gyroscope');
+});
 test('one failing removal does not strand the other subscriptions', async () => {
   const f = fixture(); f.adapters.DeviceMotion.addListener = () => ({ remove() { throw Error('native error'); } });
   const stop = await captureSession(f.adapters, f.options); assert.doesNotThrow(stop); assert.deepEqual(f.removed.sort(), ['gyro', 'location']);

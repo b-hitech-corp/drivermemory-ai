@@ -25,6 +25,7 @@ function trip() {
     started_at_ms: t0,
     ended_at_ms: t0 + 1000,
     consent: { telemetry: true, version: '2026-09-09' },
+    mounting: { fixed: true, confirmation: 'driver_self_reported_before_trip' },
     samples: [
       {
         t_ms: t0,
@@ -35,6 +36,7 @@ function trip() {
         longitude: -74.0,
         accel_phone_mps2: { x: 0.1, y: 0.2, z: 0.3 },
         gyro_phone_rad_s: { x: 0.01, y: 0.02, z: 0.03 },
+        imu_window: { started_at_ms: t0, ended_at_ms: t0 + 500, accel_samples: 5, gyro_samples: 5, accel_peak_mps2: 1.2, gyro_peak_rad_s: 0.2 },
         unexpected: 'do-not-send',
       },
       {
@@ -104,6 +106,8 @@ test('direct sync payload is limited to the GNSS evidence required by the server
   assert.equal('longitude' in sent.samples[0], false);
   assert.equal('accel_phone_mps2' in sent.samples[0], false);
   assert.equal('gyro_phone_rad_s' in sent.samples[0], false);
+  assert.equal('imu_window' in sent.samples[0], false);
+  assert.equal('mounting' in sent, false);
   assert.equal('unexpected' in sent.samples[0], false);
   assert.equal('clip' in sent, false);
   assert.equal('annotations' in sent, false);

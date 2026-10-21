@@ -1,16 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, SafeAreaView, ScrollView, View, Text, Pressable, Switch, TextInput, StyleSheet } from 'react-native';
+import { AppState, SafeAreaView, ScrollView, View, Text, Pressable, Switch, TextInput, StyleSheet, ImageBackground, Modal } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import * as Crypto from 'expo-crypto';
-import { MotionGate, newTrip, summarize, portableProfile, insurancePreview, savingsScenario, addSignalAnnotation, exportableTrip, MAX_SAMPLES } from './src/core.mjs';
+import { MotionGate, newTrip, demoTrip, summarize, drivingInsights, portableProfile, addSignalAnnotation, exportableTrip, MAX_SAMPLES } from './src/core.mjs';
 import { fetchDriverProfile, syncPhoneTrip } from './src/api.mjs';
 import { startCapture } from './src/capture';
 import { interruptsCapture } from './src/capture-session.mjs';
 import { loadLatest, saveLatest, clearLocal, retainClip, discardClip, shareJSON } from './src/storage';
 
 function Button({ title, onPress, disabled = false, secondary = false }) {
-  return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[s.button, secondary && s.secondary, disabled && s.disabled]}><Text style={s.buttonText}>{title}</Text></Pressable>;
+  return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[s.button, secondary && s.secondary, disabled && s.disabled]}><Text style={[s.buttonText, secondary && s.secondaryText]}>{title}</Text></Pressable>;
 }
 function Toggle({ label, value, onChange, disabled }) {
   return <View style={s.row}><Text style={[s.body, { flex: 1 }]}>{label}</Text><Switch accessibilityLabel={label} value={value} onValueChange={onChange} disabled={disabled} /></View>;
@@ -27,14 +27,123 @@ function ReviewClip({ trip, onSave, onError }) {
   </View>;
 }
 
+const eventNames = {
+  hard_braking: 'Possible hard braking',
+  rapid_acceleration: 'Possible rapid acceleration',
+  sharp_corner: 'Possible sharp corner',
+};
+
+function DrivingDashboard({ trip, insights, summary }) {
+  return <View style={s.dashboard}>
+    <View style={s.dashboardHeader}>
+      <View style={{ flex: 1 }}><Text style={s.dashboardEyebrow}>{trip?.demo ? 'SYNTHETIC DEMO' : 'YOUR DRIVING MEMORY'}</Text><Text style={s.dashboardTitle}>Driving snapshot</Text>
+        <Text style={s.dashboardMuted}>A descriptive pilot estimate from phone GPS. It is not a safety or insurance rating.</Text></View>
+      <View style={s.scoreRing}><Text style={s.scoreValue}>{insights?.score ?? '—'}</Text><Text style={s.scoreUnit}>/100</Text></View>
+    </View>
+    {trip ? <>
+      <Text style={s.dashboardMuted}>{insights.score == null ? 'Score pending: more reliable human-driving evidence is needed.' : 'Provisional smoothness score for the latest trip.'}</Text>
+      <View style={s.metricRow}>
+        {[['Braking', insights.components.braking], ['Acceleration', insights.components.acceleration], ['Cornering', insights.components.cornering]].map(([name, value]) =>
+          <View key={name} style={s.metricBox}><Text style={s.metricValue}>{insights.score == null ? '—' : value ?? '—'}</Text><Text style={s.metricName}>{name}</Text></View>)}
+      </View>
+      <View style={s.metricRow}>
+        <View style={s.smallStat}><Text style={s.smallStatValue}>{Math.round(summary.duration_seconds / 60)} min</Text><Text style={s.dashboardMuted}>Trip time</Text></View>
+        <View style={s.smallStat}><Text style={s.smallStatValue}>{Math.round(insights.reliable_coverage * 100)}%</Text><Text style={s.dashboardMuted}>Reliable GPS</Text></View>
+        <View style={s.smallStat}><Text style={s.smallStatValue}>{insights.events.length}</Text><Text style={s.dashboardMuted}>Possible events</Text></View>
+      </View>
+      <Text style={s.dashboardMuted}>Phone sensors recorded: gyroscope {insights.gyro_samples}/{trip.samples.length}, accelerometer {insights.motion_samples}/{trip.samples.length} samples. The score uses GPS until phone mounting is calibrated.</Text>
+      {!!insights.data_gaps.length && <Text style={s.dashboardMuted}>Missing evidence: {insights.data_gaps.join(' ')}</Text>}
+    </> : <Text style={s.dashboardMuted}>Record and review your first trip to see measured driving insights here.</Text>}
+  </View>;
+}
+
+function TripEvents({ insights }) {
+  return <View style={s.card}><Text style={s.eyebrow}>LATEST TRIP</Text><Text style={s.h2}>Event timeline</Text>
+    <Text style={s.muted}>Events are possible GPS-based observations. Road context, vehicle controls, and driver identity are not independently verified.</Text>
+    {insights.events.length ? insights.events.slice(0, 20).map((event, index) =>
+      <View key={`${event.type}-${event.t_ms}-${index}`} style={s.eventRow}>
+        <View style={s.eventDot} /><View style={{ flex: 1 }}><Text style={s.eventTitle}>{eventNames[event.type]}</Text>
+          <Text style={s.muted}>{new Date(event.t_ms).toLocaleTimeString()} · estimated {event.estimated_mps2} m/s²</Text>
+          <Text style={s.muted}>{event.type === 'sharp_corner'
+            ? event.phone_gyro_rad_s == null ? 'Phone gyro unavailable' : `Phone gyro ${event.phone_gyro_rad_s} rad/s`
+            : event.phone_accel_mps2 == null ? 'Phone acceleration unavailable' : `Phone acceleration ${event.phone_accel_mps2} m/s²`}</Text></View>
+      </View>) : <Text style={s.muted}>No possible hard braking, acceleration, or cornering events in reliable intervals.</Text>}
+    {insights.events.length > 20 && <Text style={s.muted}>Showing the first 20 of {insights.events.length} events.</Text>}
+  </View>;
+}
+
+const mainScreens = ['home', 'trips', 'insights', 'profile'];
+
+function AppHeader({ title = 'DRM Ai', back = false, onBack, onMenu, action = '○' }) {
+  return <View style={s.appHeader}>
+    <Pressable accessibilityRole="button" accessibilityLabel={back ? 'Go back' : 'Open menu'} onPress={back ? onBack : onMenu} style={s.headerAction}><Text style={s.headerActionText}>{back ? '‹' : '☰'}</Text></Pressable>
+    <Text style={s.headerBrand}>{title}</Text>
+    <View style={s.headerAction}><Text style={s.headerActionText}>{action}</Text></View>
+  </View>;
+}
+
+function NavigationDrawer({ visible, onClose, onNavigate }) {
+  const items = [['home', 'Home'], ['trips', 'Trips'], ['insights', 'Insights'], ['profile', 'Profile'], ['guide', 'How to record a trip'], ['capture', 'Trip recorder']];
+  return <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <View style={s.drawerLayer}><Pressable accessibilityLabel="Close menu" style={s.drawerScrim} onPress={onClose} />
+      <View style={s.drawerPanel}><View style={s.drawerBrandRow}><View><Text style={s.drawerBrand}>DRM <Text style={s.drawerBrandBlue}>Ai</Text></Text><Text style={s.drawerCaption}>DriverMemory AI</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Close menu" onPress={onClose} style={s.drawerClose}><Text style={s.drawerCloseText}>×</Text></Pressable></View>
+        <Text style={s.drawerSection}>NAVIGATION</Text>{items.map(([key, label]) => <Pressable key={key} accessibilityRole="button" onPress={() => onNavigate(key)} style={s.drawerItem}><Text style={s.drawerItemText}>{label}</Text><Text style={s.drawerChevron}>›</Text></Pressable>)}
+        <View style={s.drawerPrivacy}><Text style={s.drawerPrivacyTitle}>Private phone pilot</Text><Text style={s.drawerPrivacyText}>Foreground collection only. No automatic insurer or vehicle sharing.</Text></View>
+      </View>
+    </View>
+  </Modal>;
+}
+
+function BottomNav({ screen, onChange }) {
+  return <View style={s.bottomNav}>{[
+    ['home', '⌂', 'Home'], ['trips', '↝', 'Trips'], ['insights', '▥', 'Insights'], ['profile', '○', 'Profile'],
+  ].map(([key, icon, label]) => <Pressable key={key} accessibilityRole="button" onPress={() => onChange(key)} style={s.navItem}>
+    <Text style={[s.navIcon, screen === key && s.navActive]}>{icon}</Text><Text style={[s.navLabel, screen === key && s.navActive]}>{label}</Text>
+  </Pressable>)}</View>;
+}
+
+function PermissionRow({ icon, title, description, value, onChange, disabled = false }) {
+  return <View style={s.permissionRow}><View style={s.permissionIcon}><Text style={s.permissionIconText}>{icon}</Text></View>
+    <View style={{ flex: 1 }}><Text style={s.permissionTitle}>{title}</Text><Text style={s.permissionDescription}>{description}</Text></View>
+    <Switch accessibilityLabel={title} value={value} onValueChange={onChange} disabled={disabled} trackColor={{ false: '#dce3ed', true: '#83b8ff' }} thumbColor={value ? '#0878ff' : '#fff'} />
+  </View>;
+}
+
+function Page({ children, screen, onChange, header = true, title, back = false, onBack, action, onMenu, menuVisible = false, onCloseMenu, onNavigate }) {
+  return <SafeAreaView style={s.safe}>{header && <AppHeader title={title} back={back} onBack={onBack} onMenu={onMenu} action={action} />}
+    <ScrollView contentContainerStyle={s.page}>{children}</ScrollView>
+    {mainScreens.includes(screen) && <BottomNav screen={screen} onChange={onChange} />}
+    <NavigationDrawer visible={menuVisible} onClose={onCloseMenu} onNavigate={onNavigate} />
+  </SafeAreaView>;
+}
+
+function EmptyCard({ title, body, action, onPress }) {
+  return <View style={s.emptyCard}><View style={s.emptyIcon}><Text style={s.emptyIconText}>DRM</Text></View><Text style={s.h2}>{title}</Text><Text style={[s.muted, { textAlign: 'center' }]}>{body}</Text>{action && <Button title={action} onPress={onPress} />}</View>;
+}
+
+function tripDistanceKm(value) {
+  if (!value?.samples?.length) return 0;
+  let meters = 0;
+  for (let i = 1; i < value.samples.length; i++) {
+    const before = value.samples[i - 1], after = value.samples[i], seconds = (after.t_ms - before.t_ms) / 1000;
+    if (seconds > 0 && seconds <= 10 && Number.isFinite(before.speed_mps) && Number.isFinite(after.speed_mps)) meters += ((before.speed_mps + after.speed_mps) / 2) * seconds;
+  }
+  return meters / 1000;
+}
+
 export default function App() {
+  const pilotSyncEnabled = process.env.EXPO_PUBLIC_ENABLE_PILOT_SYNC === 'true';
+  const [screen, setScreen] = useState('welcome'), [tripTab, setTripTab] = useState('timeline'), [drawerOpen, setDrawerOpen] = useState(false);
+  const [setupCamera, setSetupCamera] = useState(false), [setupMotion, setSetupMotion] = useState(true), [setupLocation, setSetupLocation] = useState(true), [notificationsOn, setNotificationsOn] = useState(true);
   const [consent, setConsent] = useState(false), [parked, setParked] = useState(false);
+  const [phoneMounted, setPhoneMounted] = useState(false);
   const [listening, setListening] = useState(false), [recording, setRecording] = useState(false), [busy, setBusy] = useState(false);
+  const [sensorCheck, setSensorCheck] = useState({ gps: false, accelerometer: false, gyroscope: false });
   const [status, setStatus] = useState('Set up while safely parked. This is a foreground-only pilot.');
   const [error, setError] = useState(''), [fix, setFix] = useState(null), [gateState, setGateState] = useState({ canConfirm: false, candidate: false });
   const [count, setCount] = useState(0), [latest, setLatest] = useState(null), [mode, setMode] = useState('human');
   const [cameraOn, setCameraOn] = useState(false), [cameraReady, setCameraReady] = useState(false), [cameraPermission, requestCamera] = useCameraPermissions();
-  const [pace, setPace] = useState('balanced'), [preview, setPreview] = useState(null), [premium, setPremium] = useState('1800');
+  const [pace, setPace] = useState('balanced');
   const [apiOrigin, setApiOrigin] = useState(process.env.EXPO_PUBLIC_DRIVERMEMORY_API_URL || ''), [driverId, setDriverId] = useState('');
   const [deviceToken, setDeviceToken] = useState(''), [syncing, setSyncing] = useState(false), [syncResult, setSyncResult] = useState(null), [serverProfile, setServerProfile] = useState(null);
   const [now, setNow] = useState(Date.now());
@@ -43,7 +152,16 @@ export default function App() {
   const captureEpoch = useRef(0), privacyEpoch = useRef(0), storageQueue = useRef(Promise.resolve()), finishing = useRef(false), mounted = useRef(true);
   const persist = action => { const next = storageQueue.current.then(action); storageQueue.current = next.catch(() => {}); return next; };
   const displayError = e => { if (mounted.current) setError(typeof e === 'string' ? e : e.message); };
-  const canStart = !erasing.current && consent && parked && listening && gateState.canConfirm && fix && now - fix.t_ms <= 5000 && now >= fix.t_ms - 1000 && !busy && !syncing && !recording;
+  const gpsReady = Boolean(gateState.canConfirm && fix && now - fix.t_ms <= 5000 && now >= fix.t_ms - 1000);
+  const canStart = !erasing.current && consent && parked && phoneMounted && listening && gpsReady && !busy && !syncing && !recording;
+  const startReady = canStart && (!cameraOn || cameraReady);
+  const startBlocker = !parked ? 'Confirm “I am safely parked” above.'
+    : !phoneMounted ? 'Confirm that the phone is fixed in its support.'
+      : !consent ? 'Allow local motion and speed collection.'
+        : !sensorCheck.gps ? 'Waiting for the first GPS update.'
+          : !gpsReady ? 'Keep the phone still while the GPS stabilizes for about 8 seconds.'
+            : cameraOn && !cameraReady ? 'Waiting for the optional camera to become ready.'
+              : !startReady ? 'Trip setup is still in progress.' : null;
   const moving = listening && (!fix || now - fix.t_ms > 5000 || fix.t_ms > now + 1000 || !gateState.canConfirm);
   const canReview = !erasing.current && parked && !recording && !busy && !syncing && !moving;
   const canSync = canReview && latest?.role === 'driver' && !latest?.demo && apiOrigin.trim() && driverId.trim() && deviceToken.trim();
@@ -55,16 +173,16 @@ export default function App() {
     stopCapture.current?.(); stopCapture.current = null;
     const current = trip.current, epoch = privacyEpoch.current;
     trip.current = null;
-    if (mounted.current) { setListening(false); setRecording(false); setParked(false); setBusy(true); setGateState({ canConfirm: false, candidate: false }); }
+    if (mounted.current) { setListening(false); setRecording(false); setParked(false); setPhoneMounted(false); setBusy(true); setGateState({ canConfirm: false, candidate: false }); }
     try {
       if (clipPromise.current) { camera.current?.stopRecording(); await clipPromise.current; }
       if (current && save && epoch === privacyEpoch.current) {
         current.ended_at_ms = Math.min(current.started_at_ms + 14400000, Math.max(Date.now(), current.samples.at(-1)?.t_ms || current.started_at_ms));
         current.interruption = reason === 'Trip complete' ? null : reason;
         await persist(async () => { if (privacyEpoch.current === epoch) await saveLatest(current); });
-        if (mounted.current && epoch === privacyEpoch.current) { setLatest(current); setPreview(null); setSyncResult(null); setServerProfile(null); }
+        if (mounted.current && epoch === privacyEpoch.current) { setLatest(current); setSyncResult(null); setServerProfile(null); }
       }
-      if (mounted.current) { setCameraOn(false); setCameraReady(false); setStatus(reason); }
+      if (mounted.current) { setCameraOn(false); setCameraReady(false); setStatus(reason); setScreen('home'); }
     } catch (e) { displayError(e); }
     finally { finishing.current = false; if (mounted.current) setBusy(erasing.current); }
   }
@@ -92,17 +210,21 @@ export default function App() {
     if (!consent || !parked || busy || syncing || erasing.current) return;
     captureAbort.current?.abort();
     const controller = new AbortController(); captureAbort.current = controller;
-    const epoch = ++captureEpoch.current; setBusy(true); setError(''); gate.current = new MotionGate();
+    const epoch = ++captureEpoch.current; setBusy(true); setError(''); setFix(null); setSensorCheck({ gps: false, accelerometer: false, gyroscope: false }); gate.current = new MotionGate();
     try {
       const stop = await startCapture({
         signal: controller.signal,
         onWarning: message => { if (captureEpoch.current === epoch) displayError(message); },
-        onMotion: (time, accel, gyro) => { if (captureEpoch.current === epoch) gate.current.motion(time, accel, gyro); },
+        onMotion: (time, accel, gyro, source) => {
+          if (captureEpoch.current !== epoch || !mounted.current) return;
+          gate.current.motion(time, accel, gyro);
+          if (source) setSensorCheck(current => current[source] ? current : { ...current, [source]: true });
+        },
         onFix: sample => {
           if (captureEpoch.current !== epoch || !mounted.current) return;
           const time = Date.now();
+          setSensorCheck(current => current.gps ? current : { ...current, gps: true });
           setFix(sample); setGateState(gate.current.update(sample, time));
-          if (sample.speed_mps !== null && sample.speed_mps > 0.5) setParked(false);
           const t = trip.current, lastTime = t?.samples.at(-1)?.t_ms ?? -1;
           if (t && sample.t_ms >= t.started_at_ms && sample.t_ms > lastTime && sample.t_ms <= time + 1000 && time - sample.t_ms <= 5000) {
             if (t.samples.length >= MAX_SAMPLES || time - t.started_at_ms >= 4 * 3600000) { void finish('Pilot sample/time limit reached'); return; }
@@ -118,7 +240,7 @@ export default function App() {
 
   function startTrip() {
     if (!canStart || erasing.current) return;
-    const t = newTrip(Crypto.randomUUID(), Date.now(), mode), epoch = privacyEpoch.current;
+    const t = newTrip(Crypto.randomUUID(), Date.now(), mode, phoneMounted), epoch = privacyEpoch.current;
     trip.current = t; setRecording(true); setCount(0); setError(''); setStatus('Recording locally. Keep your attention on the road.');
     if (cameraOn && cameraReady && camera.current) {
       const started = Date.now();
@@ -143,7 +265,7 @@ export default function App() {
     if (erasing.current) return;
     erasing.current = true; setBusy(true);
     privacyEpoch.current++; captureAbort.current?.abort(); syncAbort.current?.abort(); syncAbort.current = null;
-    setConsent(false); setCameraOn(false); setLatest(null); setPreview(null); setDeviceToken(''); setSyncing(false); setSyncResult(null); setServerProfile(null);
+    setConsent(false); setPhoneMounted(false); setCameraOn(false); setLatest(null); setDeviceToken(''); setSyncing(false); setSyncResult(null); setServerProfile(null);
     try {
       await finish('Consent revoked. Capture stopped.', false);
       // An earlier finish() may already be waiting for this same camera operation.
@@ -168,7 +290,7 @@ export default function App() {
     try {
       await persist(async () => { if (privacyEpoch.current === epoch) await saveLatest(value); });
       if (privacyEpoch.current === epoch) {
-        setLatest(value); setPreview(null);
+        setLatest(value);
         if (syncResult) displayError('Local attribution changed after a sync. The current pilot does not yet delete previously synced server telemetry.');
       }
     } catch (e) { displayError(e); }
@@ -208,64 +330,345 @@ export default function App() {
     syncAbort.current?.abort(); syncAbort.current = null;
     setDeviceToken(''); setSyncing(false); setSyncResult(null); setServerProfile(null);
   }
+  async function completeSetup() {
+    setBusy(true); setError('');
+    setConsent(setupMotion && setupLocation);
+    try {
+      if (setupCamera) {
+        const permission = await requestCamera();
+        if (permission.granted) setCameraOn(true);
+        else displayError('Camera permission declined. You can still use GPS and motion sensors.');
+      }
+    } catch (e) { displayError(e); }
+    finally { if (mounted.current) { setBusy(false); setScreen('home'); } }
+  }
+  function showDemo() {
+    if (busy || syncing || recording || listening || erasing.current) return;
+    setLatest(demoTrip()); setParked(true); setPhoneMounted(false); setSyncResult(null); setServerProfile(null); setError('');
+    setStatus('Synthetic demo loaded locally. No sensor data was collected and this trip cannot be synced.');
+    setScreen('home');
+  }
   const stats = latest ? summarize(latest) : null;
-  let saving = null; try { saving = savingsScenario(Number(premium)); } catch { /* An invalid input displays no saving. */ }
+  const insights = latest ? drivingInsights(latest) : null;
   const serverConfidence = serverProfile?.behavioral_embedding?.confidence;
 
-  return <SafeAreaView style={s.safe}><ScrollView contentContainerStyle={s.page}>
-    <Text style={s.brand}>DRM Ai</Text><Text style={s.eyebrow}>DRIVERMEMORY / PHONE PILOT</Text>
-    <Text style={s.title}>Love the drive.{ '\n' }Keep your identity.</Text>
-    <Text style={s.body}>Your driving preferences, beyond one car. No autonomous control. No background recording.</Text>
-    <View style={s.card}><Text style={s.h2}>{recording ? 'Focus on the road' : gateState.candidate ? 'Are you driving?' : 'Before you drive'}</Text>
-      <Text style={s.body}>{status}</Text>
-      {recording ? <><Text style={s.big}>{count} samples</Text><Text style={s.muted}>No interaction required. Stop only when safe. Backgrounding the app also stops capture.</Text><Button title="Stop capture" secondary onPress={() => finish()} /></> : <>
-        <Toggle label="I am safely parked and the phone is secured" value={parked} onChange={setParked} disabled={busy || syncing || moving} />
-        <Toggle label="Allow local motion and speed collection for my profile" value={consent} disabled={busy || syncing || listening} onChange={setConsent} />
-        <Text style={s.muted}>No route coordinates, microphone, automatic cloud upload, or insurer sharing. App-private cache is not encrypted by this app; use pilot/test data. Latest trip only; old files are cleaned on launch after 24 hours.</Text>
-        <Toggle label="Optional: one silent road clip, up to 30 seconds / 20 MB" value={cameraOn} disabled={!parked || !consent || busy || syncing || moving} onChange={cameraToggle} />
-        {!listening ? <Button title={busy ? 'Starting...' : 'Enable trip detection'} disabled={!consent || !parked || busy || syncing} onPress={detect} /> : <>
-          <Text style={s.muted}>Motion is only a possible trip. Confirm while parked after eight seconds of reliable stationary GPS. Passenger trips never train your profile.</Text>
-          <View style={s.row}>{['human', 'driver_assist', 'ads', 'unknown'].map(m => <Pressable key={m} disabled={!canStart} onPress={() => setMode(m)} style={[s.chip, mode === m && s.selected]}><Text style={s.small}>{m.replace('_', ' ')}</Text></Pressable>)}</View>
-          <Button title="I am the driver - start my trip" disabled={!canStart || (cameraOn && !cameraReady)} onPress={startTrip} />
-          <Button title="I am a passenger - discard detection" secondary disabled={moving || busy || syncing} onPress={() => finish('Passenger selected: no trip recorded', false)} />
+  const distanceKm = tripDistanceKm(latest);
+  const menuProps = {
+    onMenu: () => setDrawerOpen(true), menuVisible: drawerOpen, onCloseMenu: () => setDrawerOpen(false),
+    onNavigate: destination => { setDrawerOpen(false); setScreen(destination); },
+  };
+  const coachText = !latest || insights?.score == null
+    ? 'Complete a reliable trip or open the demo to reveal personalized driving insights.'
+    : insights.components.braking >= insights.components.acceleration
+      ? `Your braking smoothness is your strongest signal at ${insights.components.braking}/100.`
+      : `Your acceleration smoothness is your strongest signal at ${insights.components.acceleration}/100.`;
+
+  if (screen === 'welcome') return <SafeAreaView style={s.welcome}>
+    <View style={s.welcomeBrand}><Text style={s.logoDark}>DRM</Text><Text style={s.logoBlue}>Ai</Text><Text style={s.logoCaption}>DriverMemory AI</Text></View>
+    <View style={s.welcomeCopy}><Text style={s.welcomeTitle}>Drive Smarter</Text><Text style={s.welcomeSubtitle}>Your Driving Memory.{ '\n' }Powered by AI.</Text>
+      <Text style={s.welcomeBody}>DriverMemory remembers your drives, uncovers useful patterns, and helps you understand your driving.</Text></View>
+    <ImageBackground source={require('./assets/onboarding-car-wide.png')} resizeMode="cover" style={s.roadScene} imageStyle={s.roadImage}><View style={s.roadShade} /></ImageBackground>
+    <View style={s.welcomeFooter}><Button title="Get Started  →" onPress={() => setScreen('setup')} />
+      <View style={s.dots}><View style={s.dotActive} /><View style={s.dot} /><View style={s.dot} /></View>
+      <Text style={s.welcomeTagline}>SAFER DRIVERS. BRIGHTER JOURNEYS.</Text></View>
+  </SafeAreaView>;
+
+  if (screen === 'setup') return <SafeAreaView style={s.safe}>
+    <View style={s.setupHeader}><Pressable onPress={() => setScreen('welcome')}><Text style={s.backText}>‹</Text></Pressable>
+      <View style={s.progress}><View style={s.progressActive} /><View style={s.progressIdle} /><View style={s.progressIdle} /></View>
+      <Pressable onPress={() => { setConsent(false); setCameraOn(false); setScreen('home'); }}><Text style={s.skipText}>Skip</Text></Pressable></View>
+    <ScrollView contentContainerStyle={s.setupPage}>
+      <Text style={s.setupTitle}>Let’s get you set up</Text><Text style={s.setupSubtitle}>Choose the features you want to use. System permission prompts appear when needed.</Text>
+      <PermissionRow icon="▣" title="Camera" description="Optional silent road clip for manual review." value={setupCamera} onChange={setSetupCamera} />
+      <PermissionRow icon="⌁" title="Motion & Activity" description="Measures phone movement for trip evidence." value={setupMotion} onChange={setSetupMotion} />
+      <PermissionRow icon="⌖" title="Location" description="Uses speed and heading while the app is open." value={setupLocation} onChange={setSetupLocation} />
+      <PermissionRow icon="♢" title="Notifications" description="Preference for future trip summaries and alerts." value={notificationsOn} onChange={setNotificationsOn} />
+      <View style={s.privacyBanner}><View style={s.permissionIcon}><Text style={s.permissionIconText}>◇</Text></View><View style={{ flex: 1 }}><Text style={s.permissionTitle}>Your privacy matters</Text><Text style={s.permissionDescription}>No background recording, route history, or insurer sharing in this pilot.</Text></View></View>
+      {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
+    </ScrollView>
+    <View style={s.setupFooter}><Button title={busy ? 'Preparing…' : 'Continue  →'} disabled={busy} onPress={completeSetup} /></View>
+  </SafeAreaView>;
+
+  if (screen === 'guide') return <Page screen={screen} title="How to record a trip" back onBack={() => setScreen('home')}>
+    <View style={s.guideHero}><Text style={s.dashboardEyebrow}>REAL PHONE CAPTURE</Text><Text style={s.guideTitle}>From parked to driving data</Text><Text style={s.dashboardMuted}>Set everything up before moving. Once the trip starts, the driver should not touch the phone.</Text></View>
+    {[
+      ['1', 'Fix the phone securely', 'Place the phone on a rigid support with a clear GPS signal. Stay safely parked.'],
+      ['2', 'Confirm the checklist', 'Open Trip Recorder and confirm that you are parked, the phone is fixed, and local collection is allowed.'],
+      ['3', 'Enable trip detection', 'The app starts GPS, accelerometer, and gyroscope monitoring in the foreground. It does not save a driver trip yet.'],
+      ['4', 'Wait about 8 seconds', 'Several stationary GPS readings are needed to confirm that the signal is recent and accurate and that interaction is still safe while parked.'],
+      ['5', 'Start before moving', 'When the Start trip button becomes available, press it while still parked, then begin driving.'],
+      ['6', 'Drive without touching the phone', 'Keep DriverMemory open. The app records local motion and speed evidence; leaving the app stops capture.'],
+      ['7', 'Stop after parking', 'Park safely, stop the capture, then review the dashboard, score, events, and export controls.'],
+    ].map(([number, title, body]) => <View key={number} style={s.guideStep}><View style={s.guideNumber}><Text style={s.guideNumberText}>{number}</Text></View><View style={{ flex: 1 }}><Text style={s.permissionTitle}>{title}</Text><Text style={s.permissionDescription}>{body}</Text></View></View>)}
+    <View style={s.card}><Text style={s.h2}>What is collected?</Text><Text style={s.body}>GPS speed, heading and accuracy; accelerometer and gyroscope summaries; timestamps; and an optional silent road clip. The pilot does not retain route coordinates.</Text></View>
+    <Button title="Open Trip Recorder" onPress={() => setScreen('capture')} />
+  </Page>;
+
+  if (screen === 'capture') return <Page screen={screen} title="Trip Recorder" back onBack={() => setScreen('home')}>
+    <View style={s.captureHero}><Text style={s.dashboardEyebrow}>FOREGROUND PHONE CAPTURE</Text><Text style={s.captureTitle}>{recording ? 'Trip in progress' : 'Ready when parked'}</Text><Text style={s.dashboardMuted}>{status}</Text>
+      {recording && <><Text style={s.captureCount}>{count}</Text><Text style={s.dashboardMuted}>sensor samples recorded locally</Text></>}
+    </View>
+    <View style={s.card}><Text style={s.h2}>{recording ? 'Keep your attention on the road' : 'Trip checklist'}</Text>
+      {recording ? <><Text style={s.muted}>No interaction is required. The capture stops if the app leaves the foreground.</Text><Button title="Stop capture" secondary onPress={() => finish()} /></> : <>
+        <Pressable accessibilityRole="button" onPress={() => setScreen('guide')}><Text style={s.link}>How does trip recording work?  →</Text></Pressable>
+        <Toggle label="I am safely parked" value={parked} onChange={setParked} disabled={busy || syncing || moving} />
+        <Toggle label="The phone is fixed in its support" value={phoneMounted} onChange={setPhoneMounted} disabled={busy || syncing} />
+        <Toggle label="Allow local motion and speed collection" value={consent} disabled={busy || syncing || listening} onChange={setConsent} />
+        <Toggle label="Optional 30-second silent road clip" value={cameraOn} disabled={!parked || !consent || busy || syncing || moving} onChange={cameraToggle} />
+        {!listening ? <Button title={busy ? 'Starting…' : 'Enable trip detection'} disabled={!consent || !parked || busy || syncing} onPress={detect} /> : <>
+          <View style={s.preflightStatus}><View style={[s.preflightDot, gpsReady && s.preflightDotReady]} /><View style={{ flex: 1 }}><Text style={s.preflightTitle}>{startReady ? 'Ready to start' : gpsReady ? 'GPS ready — check confirmations' : 'Preparing sensors — about 8 seconds'}</Text><Text style={s.permissionDescription}>{gpsReady ? 'The GPS evidence is recent and stable. Complete every confirmation before moving.' : 'Stay parked and keep the mounted phone still while several GPS readings are checked.'}</Text></View></View>
+          <Text style={s.muted}>Why wait? This confirms GPS quality and that the interaction is still happening while parked. No driver trip is saved until you press Start trip.</Text>
+          <View style={s.diagnosticPanel}><Text style={s.diagnosticTitle}>Live phone check</Text>{[
+            ['gps', 'GPS updates'], ['accelerometer', 'Accelerometer'], ['gyroscope', 'Gyroscope'],
+          ].map(([key, label]) => <View key={key} style={s.diagnosticRow}><View style={[s.diagnosticDot, sensorCheck[key] && s.diagnosticDotActive]} /><Text style={s.diagnosticLabel}>{label}</Text><Text style={[s.diagnosticValue, sensorCheck[key] && s.diagnosticValueActive]}>{sensorCheck[key] ? 'Receiving' : 'Waiting'}</Text></View>)}</View>
+          <View style={[s.startRequirement, startReady && s.startRequirementReady]}><Text style={[s.startRequirementText, startReady && s.startRequirementTextReady]}>{startReady ? 'All conditions are complete. Start the trip while still parked.' : `Start button locked: ${startBlocker}`}</Text></View>
+          <View style={s.row}>{['human', 'driver_assist', 'ads', 'unknown'].map(m => <Pressable key={m} disabled={!canStart} onPress={() => setMode(m)} style={[s.chip, mode === m && s.selected]}><Text style={[s.small, mode === m && s.smallSelected]}>{m.replace('_', ' ')}</Text></Pressable>)}</View>
+          <Button title="I am the driver — start trip" disabled={!startReady} onPress={startTrip} />
           <Button title="Stop detection" secondary onPress={() => finish('Detection stopped', false)} />
         </>}
       </>}
     </View>
     {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
-    {cameraOn && cameraPermission?.granted && <View style={s.card}><Text style={s.h2}>Road camera / local only</Text><CameraView ref={camera} style={{ height: 200 }} facing="back" mode="video" videoQuality="480p" mute onCameraReady={() => setCameraReady(true)} onMountError={e => { setCameraReady(false); displayError(e.message); }} /><Text style={s.muted}>Camera must face the road without obstructing your view. No traffic-light detection model is installed.</Text></View>}
-    {!recording && latest && <View style={s.card}><Text style={s.eyebrow}>LATEST TRIP / {latest.role.toUpperCase()}</Text><Text style={s.h2}>Your driving passport</Text>
-      <Text style={s.big}>{stats.usable_intervals} usable intervals</Text><Text style={s.body}>{Math.round(stats.coverage * 100)}% usable speed coverage. Evidence is exploratory, not a validated driver score.</Text>
-      <Text style={s.muted}>Only confirmed human-driving samples inform the preview. Full behavioral embeddings are produced by the existing backend after approved import or explicit API sync.</Text>
-      <View style={s.row}>{['gentle', 'balanced', 'responsive'].map(p => <Pressable key={p} disabled={!canReview} onPress={() => setPace(p)} style={[s.chip, pace === p && s.selected]}><Text style={s.small}>{p}</Text></Pressable>)}</View>
-      <Text style={s.muted}>Comfort preference is your selection, not an inferred setting. Vehicle brands are not connected.</Text>
-      <Button title="Export portable profile" disabled={!canReview} onPress={() => exportValue(portableProfile(latest, { pace }), 'drivermemory-profile.json')} />
-      <Button title="Export trip for the web companion" secondary disabled={!canReview} onPress={() => exportValue(exportableTrip(latest), 'drivermemory-trip.json')} />
-      <Button title="This was a passenger trip - exclude it" secondary disabled={!canReview || latest.role === 'passenger'} onPress={() => updateLatest({ ...latest, role: 'passenger', driving_mode: 'unknown' })} />
-    </View>}
-    {!recording && latest && <View style={s.card}><Text style={s.eyebrow}>OPTIONAL / DRIVER-SCOPED API SYNC</Text><Text style={s.h2}>Sync this reviewed trip</Text>
-      <Text style={s.body}>Send only the sanitized phone-trip export to your DriverMemory API. The server derives canonical GNSS motion evidence and updates the backend profile.</Text>
-      <Text style={s.muted}>Set this up only while parked. The short-lived device credential stays in memory only and is cleared when the app backgrounds or exits. It cannot grant consent or access another driver. An active telemetry-ingest consent must already exist on the server.</Text>
-      <TextInput accessibilityLabel="DriverMemory API HTTPS origin" value={apiOrigin} editable={canReview} onChangeText={setApiOrigin} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="https://api.example.com" placeholderTextColor="#66717d" style={s.input} />
-      <TextInput accessibilityLabel="DriverMemory driver ID" value={driverId} editable={canReview} onChangeText={setDriverId} autoCapitalize="none" autoCorrect={false} placeholder="driver-123" placeholderTextColor="#66717d" style={s.input} />
-      <TextInput accessibilityLabel="Short-lived DriverMemory device credential" value={deviceToken} editable={canReview} onChangeText={setDeviceToken} autoCapitalize="none" autoCorrect={false} secureTextEntry placeholder="dm_driver_..." placeholderTextColor="#66717d" style={s.input} />
-      <Button title={syncing ? 'Syncing securely...' : 'Sync latest reviewed trip'} disabled={!canSync || syncing} onPress={syncLatest} />
-      <Button title="Clear device credential" secondary disabled={!deviceToken && !syncResult && !serverProfile} onPress={clearSyncCredential} />
-      {latest.role !== 'driver' && <Text style={s.muted}>This trip is excluded as passenger/unconfirmed data and cannot be synced as driver behavior.</Text>}
-      {syncResult && <Text style={s.muted}>Last sync: {syncResult.normalized_samples} normalized / {syncResult.accepted_samples} trust-approved in this request; {syncResult.total_samples} canonical samples stored. Retrying the same trip is safe.</Text>}
-      {serverProfile && <Text style={s.muted}>Backend profile: {serverProfile.verified_samples} stored samples{serverConfidence == null ? '' : `, ${Math.round(serverConfidence * 100)}% embedding confidence`}. This remains descriptive and is not a validated insurance score.</Text>}
-      <Text style={s.muted}>Important: deleting local data or later marking a synced trip as passenger does not yet delete that trip from the server. Review attribution before syncing; server-side deletion is still a production release gate.</Text>
-    </View>}
-    {latest?.clip?.uri && canReview && <ReviewClip trip={latest} onSave={updateLatest} onError={displayError} />}
-    {!recording && <View style={s.card}><Text style={s.eyebrow}>OPTIONAL / NOT CONNECTED</Text><Text style={s.h2}>Your data. Your decision.</Text><Text style={s.body}>A future insurance program could exchange a limited report for a benefit. No insurer is connected, no discount is offered, and no data is sold or sent.</Text>
-      <Text style={s.muted}>Future programs require a named recipient, exact fields, pricing-use disclosure, expiry, and separate revocable consent. Pricing outcomes may be unfavorable.</Text>
-      <Button title="Preview aggregate report locally" secondary disabled={!latest || !canReview} onPress={() => setPreview(insurancePreview(latest, true))} />
-      {preview && <Text style={s.muted}>{JSON.stringify(preview, null, 2)}</Text>}
-      <Text style={s.body}>Hypothetical 10% example - not an offer</Text><TextInput accessibilityLabel="Annual insurance premium" value={premium} editable={canReview} onChangeText={setPremium} keyboardType="decimal-pad" style={s.input} />
-      <Text style={s.muted}>{saving ? `$${saving.annual_saving.toFixed(2)} per year in this assumption only.` : 'Enter a valid annual premium.'}</Text>
+    {cameraOn && cameraPermission?.granted && <View style={s.card}><Text style={s.h2}>Road camera</Text><CameraView ref={camera} style={s.camera} facing="back" mode="video" videoQuality="480p" mute onCameraReady={() => setCameraReady(true)} onMountError={e => { setCameraReady(false); displayError(e.message); }} /><Text style={s.muted}>Local only. No automatic traffic-light recognition is installed.</Text></View>}
+  </Page>;
+
+  if (screen === 'trip_details') return <Page screen={screen} title="Trip Details" back onBack={() => setScreen('trips')} action="•••">
+    {!latest ? <EmptyCard title="No trip yet" body="Record a trip or load the interface demo first." action="Back to Home" onPress={() => setScreen('home')} /> : <>
+      <View style={s.tripHero}><View style={s.routeCanvas}><View style={s.routeStart} /><View style={[s.routeSegment, { width: 74, left: 38, top: 56, transform: [{ rotate: '-12deg' }] }]} /><View style={[s.routeSegment, { width: 92, left: 103, top: 50, transform: [{ rotate: '13deg' }] }]} /><View style={[s.routeSegment, { width: 74, left: 187, top: 61, transform: [{ rotate: '-18deg' }] }]} /><View style={s.routeEnd} /></View>
+        <Text style={s.tripDate}>{new Date(latest.started_at_ms).toLocaleString()}</Text><Text style={s.tripTitle}>{latest.demo ? 'Synthetic Interface Demo' : 'Your latest drive'}</Text>
+        <Text style={s.tripMeta}>{Math.round(stats.duration_seconds / 60)} min  •  {distanceKm.toFixed(1)} km  •  Phone capture</Text></View>
+      <View style={s.metricRow}>{[['Braking', insights.components.braking], ['Acceleration', insights.components.acceleration], ['Cornering', insights.components.cornering]].map(([name, value]) => <View key={name} style={s.tripMetric}><Text style={s.tripMetricName}>{name}</Text><Text style={s.tripMetricValue}>{insights.score == null ? '—' : value}</Text><Text style={s.tripMetricUnit}>/100</Text></View>)}</View>
+      <View style={s.tabs}>{['timeline', 'map', 'stats'].map(tab => <Pressable key={tab} onPress={() => setTripTab(tab)} style={[s.tab, tripTab === tab && s.tabActive]}><Text style={[s.tabText, tripTab === tab && s.tabTextActive]}>{tab[0].toUpperCase() + tab.slice(1)}</Text></Pressable>)}</View>
+      {tripTab === 'timeline' && <TripEvents insights={insights} />}
+      {tripTab === 'map' && <View style={s.card}><Text style={s.h2}>Route privacy</Text><Text style={s.body}>This pilot deliberately does not retain route coordinates, so a real map cannot be reconstructed from the saved trip.</Text></View>}
+      {tripTab === 'stats' && <View style={s.card}><Text style={s.h2}>Trip evidence</Text><View style={s.detailLine}><Text style={s.muted}>Reliable GPS coverage</Text><Text style={s.detailValue}>{Math.round(insights.reliable_coverage * 100)}%</Text></View><View style={s.detailLine}><Text style={s.muted}>Possible events</Text><Text style={s.detailValue}>{insights.events.length}</Text></View><View style={s.detailLine}><Text style={s.muted}>Motion samples</Text><Text style={s.detailValue}>{insights.motion_samples}</Text></View><View style={s.detailLine}><Text style={s.muted}>Gyroscope samples</Text><Text style={s.detailValue}>{insights.gyro_samples}</Text></View></View>}
+      {latest?.clip?.uri && canReview && <ReviewClip trip={latest} onSave={updateLatest} onError={displayError} />}
+    </>}
+  </Page>;
+
+  if (screen === 'home') return <Page screen={screen} onChange={setScreen} {...menuProps}>
+    <DrivingDashboard trip={latest} insights={insights} summary={stats} />
+    <View style={s.quickStats}><View style={s.quickStat}><Text style={s.quickValue}>{latest ? 1 : 0}</Text><Text style={s.quickLabel}>Trips this week</Text></View><View style={s.quickStat}><Text style={s.quickValue}>{distanceKm.toFixed(1)}</Text><Text style={s.quickLabel}>Kilometres</Text></View><View style={s.quickStat}><Text style={s.quickValue}>{stats ? `${Math.round(stats.duration_seconds / 60)}m` : '0m'}</Text><Text style={s.quickLabel}>Drive time</Text></View></View>
+    <View style={s.sectionHeading}><Text style={s.h2}>Recent Trip</Text>{latest && <Pressable onPress={() => setScreen('trips')}><Text style={s.link}>See All</Text></Pressable>}</View>
+    {latest ? <Pressable onPress={() => setScreen('trip_details')} style={s.recentCard}><View style={s.miniMap}><View style={s.miniRoute} /><Text style={s.miniPin}>●</Text></View><View style={{ flex: 1 }}><Text style={s.tripDate}>{latest.demo ? 'SYNTHETIC DEMO' : new Date(latest.started_at_ms).toLocaleDateString()}</Text><Text style={s.recentTitle}>{latest.demo ? 'Interface preview trip' : 'Latest private trip'}</Text><Text style={s.muted}>{Math.round(stats.duration_seconds / 60)} min  •  {distanceKm.toFixed(1)} km</Text></View><Text style={s.chevron}>›</Text></Pressable>
+      : <EmptyCard title="Your first drive starts here" body="Use the demo to review the complete interface, or prepare a real phone capture." />}
+    <View style={s.coachCard}><View style={s.coachBadge}><Text style={s.coachBadgeText}>AI</Text></View><View style={{ flex: 1 }}><Text style={s.coachTitle}>AI Coach Insight</Text><Text style={s.coachBody}>{coachText}</Text><Text style={s.coachNote}>Pilot feedback based on available phone evidence.</Text></View><Text style={s.coachArrow}>›</Text></View>
+    <Button title="Start a new drive" onPress={() => setScreen('capture')} />
+    <Button title="Load interface demo" secondary disabled={busy || syncing || recording || listening} onPress={showDemo} />
+    {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
+  </Page>;
+
+  if (screen === 'trips') return <Page screen={screen} onChange={setScreen} title="Trips" {...menuProps}>
+    <View style={s.pageIntro}><Text style={s.pageTitle}>Your drives</Text><Text style={s.pageSubtitle}>Review trips saved locally on this phone.</Text></View>
+    {latest ? <Pressable onPress={() => setScreen('trip_details')} style={s.tripListCard}><View style={s.tripListTop}><View><Text style={s.tripDate}>{latest.demo ? 'SYNTHETIC DEMO' : new Date(latest.started_at_ms).toLocaleDateString()}</Text><Text style={s.recentTitle}>{latest.demo ? 'Interface preview trip' : 'Latest captured trip'}</Text></View><View style={s.listScore}><Text style={s.listScoreValue}>{insights.score ?? '—'}</Text><Text style={s.listScoreUnit}>/100</Text></View></View><Text style={s.muted}>{Math.round(stats.duration_seconds / 60)} min  •  {distanceKm.toFixed(1)} km  •  {insights.events.length} possible events</Text><Text style={s.link}>Open trip details  →</Text></Pressable>
+      : <EmptyCard title="No trips recorded" body="Load the interface demo or start a phone capture while safely parked." action="Open Recorder" onPress={() => setScreen('capture')} />}
+    <Button title="Start a new drive" onPress={() => setScreen('capture')} />
+  </Page>;
+
+  if (screen === 'insights') return <Page screen={screen} onChange={setScreen} title="Insights" {...menuProps}>
+    <View style={s.pageIntro}><Text style={s.pageTitle}>Driving insights</Text><Text style={s.pageSubtitle}>A transparent view of the evidence behind the pilot score.</Text></View>
+    {!latest ? <EmptyCard title="Insights need a trip" body="Open the interface demo to preview this screen without a car." action="Load interface demo" onPress={showDemo} /> : <>
+      <DrivingDashboard trip={latest} insights={insights} summary={stats} />
+      <View style={s.card}><Text style={s.h2}>What the score means</Text><Text style={s.body}>The current score describes smoothness from reliable GPS speed and course intervals. Phone motion is supporting evidence until mount orientation is calibrated.</Text><Text style={s.muted}>{insights.methodology}</Text></View>
+      <View style={s.card}><Text style={s.h2}>Evidence quality</Text><View style={s.qualityTrack}><View style={[s.qualityFill, { width: `${Math.round(insights.reliable_coverage * 100)}%` }]} /></View><Text style={s.body}>{Math.round(insights.reliable_coverage * 100)}% reliable GPS coverage</Text>{insights.data_gaps.length ? <Text style={s.muted}>{insights.data_gaps.join(' ')}</Text> : <Text style={s.muted}>No major evidence gaps were detected.</Text>}</View>
+    </>}
+  </Page>;
+
+  return <Page screen="profile" onChange={setScreen} title="Profile" {...menuProps}>
+    <View style={s.profileHero}><View style={s.avatar}><Text style={s.avatarText}>DM</Text></View><View><Text style={s.profileName}>DriverMemory Pilot</Text><Text style={s.muted}>Private phone profile</Text></View></View>
+    <View style={s.card}><Text style={s.h2}>App preferences</Text><Toggle label="Allow local motion and speed collection" value={consent} disabled={busy || syncing || listening} onChange={setConsent} /><Toggle label="Trip summary notifications" value={notificationsOn} onChange={setNotificationsOn} /></View>
+    {latest && <View style={s.card}><Text style={s.eyebrow}>{latest.demo ? 'SYNTHETIC DEMO' : 'LATEST LOCAL TRIP'}</Text><Text style={s.h2}>Data controls</Text><Text style={s.body}>Choose a comfort preference, then export your portable profile or reviewed trip.</Text><View style={s.row}>{['gentle', 'balanced', 'responsive'].map(value => <Pressable key={value} onPress={() => setPace(value)} style={[s.chip, pace === value && s.selected]}><Text style={[s.small, pace === value && s.smallSelected]}>{value}</Text></Pressable>)}</View><Button title="Export portable profile" disabled={!canReview} onPress={() => exportValue(portableProfile(latest, { pace }), 'drivermemory-profile.json')} /><Button title="Export reviewed trip" secondary disabled={!canReview} onPress={() => exportValue(exportableTrip(latest), 'drivermemory-trip.json')} /></View>}
+    {pilotSyncEnabled && !recording && latest && <View style={s.card}><Text style={s.eyebrow}>PILOT BACKEND</Text><Text style={s.h2}>Sync reviewed evidence</Text><Text style={s.muted}>Technical pilot control. Synthetic demos and passenger trips cannot be synchronized.</Text>
+      <TextInput accessibilityLabel="DriverMemory API HTTPS origin" value={apiOrigin} editable={canReview} onChangeText={setApiOrigin} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="https://api.example.com" placeholderTextColor="#8b98a8" style={s.input} />
+      <TextInput accessibilityLabel="DriverMemory driver ID" value={driverId} editable={canReview} onChangeText={setDriverId} autoCapitalize="none" autoCorrect={false} placeholder="driver-123" placeholderTextColor="#8b98a8" style={s.input} />
+      <TextInput accessibilityLabel="Short-lived DriverMemory device credential" value={deviceToken} editable={canReview} onChangeText={setDeviceToken} autoCapitalize="none" autoCorrect={false} secureTextEntry placeholder="dm_driver_…" placeholderTextColor="#8b98a8" style={s.input} />
+      <Button title={syncing ? 'Syncing…' : 'Sync latest reviewed trip'} disabled={!canSync || syncing} onPress={syncLatest} /><Button title="Clear credential" secondary disabled={!deviceToken && !syncResult && !serverProfile} onPress={clearSyncCredential} />
+      {syncResult && <Text style={s.muted}>Last sync: {syncResult.total_samples} canonical samples stored.</Text>}{serverProfile && <Text style={s.muted}>Backend profile: {serverProfile.verified_samples} samples{serverConfidence == null ? '' : `, ${Math.round(serverConfidence * 100)}% confidence`}.</Text>}
     </View>}
     <Button title="Revoke collection and delete local data" secondary onPress={erase} />
-    <Text style={s.footer}>Human driving remains the experience. DriverMemory is an advisory memory layer, never a replacement for attention or a car's safety systems.</Text>
-  </ScrollView></SafeAreaView>;
+    <Text style={s.footer}>DriverMemory is a descriptive pilot. It does not control a vehicle or provide a validated safety or insurance rating.</Text>
+  </Page>;
 }
-const s = StyleSheet.create({ safe: { flex: 1, backgroundColor: '#090c10' }, page: { padding: 24, gap: 18 }, brand: { color: '#fff', fontSize: 27, fontWeight: '700', letterSpacing: 2 }, eyebrow: { color: '#79d9b1', fontSize: 10, letterSpacing: 2, marginBottom: 6 }, title: { color: '#f4f5f7', fontSize: 38, lineHeight: 43, fontWeight: '700' }, body: { color: '#ced4db', fontSize: 15, lineHeight: 23 }, muted: { color: '#a0acb9', fontSize: 12, lineHeight: 19, marginVertical: 7 }, card: { backgroundColor: '#121820', borderColor: '#25313c', borderWidth: 1, borderRadius: 20, padding: 20, gap: 10 }, h2: { color: '#fff', fontSize: 22, fontWeight: '600' }, row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginVertical: 6 }, button: { backgroundColor: '#257858', padding: 16, borderRadius: 12, marginTop: 5 }, secondary: { backgroundColor: '#25313c' }, buttonText: { color: '#fff', fontSize: 14, fontWeight: '600', textAlign: 'center' }, disabled: { opacity: 0.38 }, big: { fontSize: 30, fontWeight: '600', color: '#fff' }, input: { borderColor: '#44515e', borderWidth: 1, padding: 13, color: '#fff', borderRadius: 9 }, chip: { padding: 9, borderColor: '#44515e', borderWidth: 1, borderRadius: 20 }, selected: { borderColor: '#79d9b1', backgroundColor: '#204c3b' }, small: { color: '#fff', fontSize: 11 }, error: { color: '#ffb6ae', lineHeight: 22 }, footer: { color: '#8e9ba9', fontSize: 12, lineHeight: 20, paddingBottom: 20 } });
+
+const s = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: '#f5f7fb' },
+  page: { padding: 18, paddingBottom: 32, gap: 16 },
+  appHeader: { minHeight: 62, paddingHorizontal: 14, backgroundColor: '#fff', borderBottomColor: '#e8edf4', borderBottomWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  headerAction: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
+  headerActionText: { color: '#101828', fontSize: 25, fontWeight: '600' },
+  headerBrand: { color: '#0b1424', fontSize: 19, fontWeight: '800', letterSpacing: -0.4 },
+  bottomNav: { minHeight: 72, paddingTop: 8, paddingBottom: 6, backgroundColor: '#fff', borderTopColor: '#e3e9f1', borderTopWidth: 1, flexDirection: 'row' },
+  navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  navIcon: { color: '#778397', fontSize: 21, fontWeight: '700' },
+  navLabel: { color: '#778397', fontSize: 10, fontWeight: '600' },
+  navActive: { color: '#0878ff' },
+  drawerLayer: { flex: 1, justifyContent: 'flex-start' },
+  drawerScrim: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(7, 15, 27, 0.55)' },
+  drawerPanel: { width: '82%', maxWidth: 330, height: '100%', backgroundColor: '#fff', paddingTop: 54, paddingHorizontal: 20, paddingBottom: 24, shadowColor: '#000', shadowOpacity: 0.25, shadowRadius: 20, shadowOffset: { width: 8, height: 0 }, elevation: 12 },
+  drawerBrandRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', paddingBottom: 23, borderBottomColor: '#e8edf4', borderBottomWidth: 1 },
+  drawerBrand: { color: '#0a1a30', fontSize: 27, fontWeight: '900', fontStyle: 'italic' },
+  drawerBrandBlue: { color: '#0878ff' },
+  drawerCaption: { color: '#748196', fontSize: 9, letterSpacing: 1.4, marginTop: 2 },
+  drawerClose: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#eef3f8', alignItems: 'center', justifyContent: 'center' },
+  drawerCloseText: { color: '#24344a', fontSize: 25, lineHeight: 28 },
+  drawerSection: { color: '#9aa5b4', fontSize: 9, letterSpacing: 1.6, fontWeight: '700', marginTop: 24, marginBottom: 8 },
+  drawerItem: { minHeight: 51, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomColor: '#edf1f5', borderBottomWidth: 1 },
+  drawerItemText: { color: '#172033', fontSize: 15, fontWeight: '650' },
+  drawerChevron: { color: '#8b97a7', fontSize: 24 },
+  drawerPrivacy: { marginTop: 'auto', backgroundColor: '#eef5ff', borderRadius: 15, padding: 14 },
+  drawerPrivacyTitle: { color: '#17304f', fontSize: 12, fontWeight: '750' },
+  drawerPrivacyText: { color: '#69778a', fontSize: 10, lineHeight: 15, marginTop: 5 },
+  body: { color: '#465467', fontSize: 14, lineHeight: 21 },
+  muted: { color: '#748196', fontSize: 12, lineHeight: 18, marginVertical: 4 },
+  h2: { color: '#101828', fontSize: 20, fontWeight: '750' },
+  eyebrow: { color: '#0878ff', fontSize: 10, letterSpacing: 1.5, fontWeight: '700', marginBottom: 2 },
+  card: { backgroundColor: '#fff', borderColor: '#e2e8f0', borderWidth: 1, borderRadius: 18, padding: 18, gap: 10, shadowColor: '#15233d', shadowOpacity: 0.05, shadowRadius: 12, shadowOffset: { width: 0, height: 5 }, elevation: 2 },
+  row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginVertical: 4 },
+  button: { backgroundColor: '#0878ff', paddingVertical: 15, paddingHorizontal: 18, borderRadius: 14, marginTop: 4, shadowColor: '#0878ff', shadowOpacity: 0.18, shadowRadius: 9, shadowOffset: { width: 0, height: 5 }, elevation: 2 },
+  buttonText: { color: '#fff', fontSize: 14, fontWeight: '700', textAlign: 'center' },
+  secondary: { backgroundColor: '#fff', borderColor: '#d6dfeb', borderWidth: 1, shadowOpacity: 0 },
+  secondaryText: { color: '#17304f' },
+  disabled: { opacity: 0.38 },
+  input: { borderColor: '#d5deea', borderWidth: 1, padding: 13, color: '#101828', backgroundColor: '#f8fafc', borderRadius: 10 },
+  chip: { paddingVertical: 8, paddingHorizontal: 11, borderColor: '#ced8e5', borderWidth: 1, borderRadius: 18, backgroundColor: '#fff' },
+  selected: { borderColor: '#0878ff', backgroundColor: '#e9f3ff' },
+  small: { color: '#556274', fontSize: 11 },
+  smallSelected: { color: '#0868d9', fontWeight: '700' },
+  error: { color: '#b42318', backgroundColor: '#fff1f0', borderRadius: 10, padding: 12, lineHeight: 19 },
+  footer: { color: '#7e8999', fontSize: 11, lineHeight: 18, textAlign: 'center', paddingVertical: 12 },
+  camera: { height: 220, width: '100%', borderRadius: 14, overflow: 'hidden' },
+
+  dashboard: { backgroundColor: '#101c2c', borderColor: '#203a5c', borderWidth: 1, borderRadius: 22, padding: 18, gap: 14, shadowColor: '#07101d', shadowOpacity: 0.2, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 5 },
+  dashboardHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  dashboardEyebrow: { color: '#72aefc', fontSize: 9, letterSpacing: 1.7, fontWeight: '800' },
+  dashboardTitle: { color: '#fff', fontSize: 21, fontWeight: '750', marginTop: 5 },
+  dashboardMuted: { color: '#aebed4', fontSize: 11, lineHeight: 17 },
+  scoreRing: { width: 94, height: 94, borderRadius: 47, borderColor: '#167cff', borderWidth: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: '#172b43' },
+  scoreValue: { color: '#fff', fontSize: 29, fontWeight: '800' },
+  scoreUnit: { color: '#aebed4', fontSize: 10 },
+  metricRow: { flexDirection: 'row', gap: 8 },
+  metricBox: { flex: 1, backgroundColor: '#172c46', borderRadius: 12, padding: 10, minHeight: 60 },
+  metricValue: { color: '#fff', fontSize: 20, fontWeight: '750' },
+  metricName: { color: '#b7c6d9', fontSize: 9 },
+  smallStat: { flex: 1 },
+  smallStatValue: { color: '#fff', fontSize: 16, fontWeight: '700' },
+
+  welcome: { flex: 1, backgroundColor: '#f8fbff', overflow: 'hidden' },
+  welcomeBrand: { paddingTop: 48, alignItems: 'center', flexDirection: 'row', justifyContent: 'center' },
+  logoDark: { color: '#0a1a30', fontSize: 43, fontWeight: '900', fontStyle: 'italic', letterSpacing: -3 },
+  logoBlue: { color: '#0878ff', fontSize: 41, fontWeight: '850', fontStyle: 'italic', marginLeft: 5 },
+  logoCaption: { position: 'absolute', top: 94, color: '#25364d', fontSize: 11, letterSpacing: 2 },
+  welcomeCopy: { paddingHorizontal: 28, paddingTop: 76, zIndex: 4 },
+  welcomeTitle: { color: '#0b1424', fontSize: 34, fontWeight: '850', letterSpacing: -1 },
+  welcomeSubtitle: { color: '#17243a', fontSize: 24, lineHeight: 31, marginTop: 2 },
+  welcomeBody: { color: '#66748a', fontSize: 14, lineHeight: 21, marginTop: 18, maxWidth: 320 },
+  roadScene: { flex: 1, minHeight: 255, marginTop: 8, overflow: 'hidden', backgroundColor: '#dce8f4', justifyContent: 'flex-end' },
+  roadImage: { alignSelf: 'center' },
+  roadShade: { height: 48, backgroundColor: 'rgba(9, 16, 24, 0.24)' },
+  welcomeFooter: { backgroundColor: '#101820', paddingHorizontal: 24, paddingTop: 17, paddingBottom: 18, gap: 13 },
+  dots: { flexDirection: 'row', justifyContent: 'center', gap: 8 },
+  dotActive: { width: 18, height: 6, borderRadius: 3, backgroundColor: '#0878ff' },
+  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#56616d' },
+  welcomeTagline: { color: '#9ba6b2', fontSize: 8, letterSpacing: 2.2, textAlign: 'center' },
+
+  setupHeader: { minHeight: 62, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#fff' },
+  backText: { color: '#111827', fontSize: 34, lineHeight: 38 },
+  skipText: { color: '#5d6878', fontSize: 14 },
+  progress: { flexDirection: 'row', gap: 7 },
+  progressActive: { width: 41, height: 4, borderRadius: 2, backgroundColor: '#0878ff' },
+  progressIdle: { width: 41, height: 4, borderRadius: 2, backgroundColor: '#dbe2eb' },
+  setupPage: { padding: 20, gap: 13, backgroundColor: '#f8fafc' },
+  setupTitle: { color: '#101828', fontSize: 31, fontWeight: '850', letterSpacing: -0.7, marginTop: 5 },
+  setupSubtitle: { color: '#69768a', fontSize: 15, lineHeight: 22, marginBottom: 7 },
+  setupFooter: { backgroundColor: '#fff', borderTopColor: '#e6ebf2', borderTopWidth: 1, padding: 16 },
+  permissionRow: { backgroundColor: '#fff', borderColor: '#e7ecf3', borderWidth: 1, borderRadius: 17, padding: 15, flexDirection: 'row', alignItems: 'center', gap: 12, shadowColor: '#25344a', shadowOpacity: 0.04, shadowRadius: 9, shadowOffset: { width: 0, height: 4 }, elevation: 1 },
+  permissionIcon: { width: 45, height: 45, borderRadius: 14, backgroundColor: '#eef3f8', alignItems: 'center', justifyContent: 'center' },
+  permissionIconText: { color: '#18263b', fontSize: 20, fontWeight: '700' },
+  permissionTitle: { color: '#141d2c', fontSize: 15, fontWeight: '750' },
+  permissionDescription: { color: '#748196', fontSize: 11, lineHeight: 16, marginTop: 3 },
+  privacyBanner: { backgroundColor: '#eef3f7', borderRadius: 16, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
+
+  quickStats: { flexDirection: 'row', gap: 9 },
+  quickStat: { flex: 1, backgroundColor: '#fff', borderColor: '#e2e8f0', borderWidth: 1, borderRadius: 15, padding: 13 },
+  quickValue: { color: '#101828', fontSize: 20, fontWeight: '800' },
+  quickLabel: { color: '#718096', fontSize: 9, lineHeight: 13, marginTop: 3 },
+  sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 },
+  link: { color: '#0878ff', fontSize: 12, fontWeight: '700' },
+  recentCard: { backgroundColor: '#fff', borderColor: '#e1e7ef', borderWidth: 1, borderRadius: 18, padding: 13, flexDirection: 'row', alignItems: 'center', gap: 13 },
+  miniMap: { width: 113, height: 81, borderRadius: 13, backgroundColor: '#dfe9f3', overflow: 'hidden' },
+  miniRoute: { width: 94, height: 5, backgroundColor: '#0878ff', position: 'absolute', top: 40, left: 11, transform: [{ rotate: '-18deg' }] },
+  miniPin: { color: '#0878ff', fontSize: 20, position: 'absolute', left: 11, top: 42 },
+  tripDate: { color: '#718096', fontSize: 9, letterSpacing: 0.4 },
+  recentTitle: { color: '#101828', fontSize: 16, fontWeight: '750', marginTop: 4 },
+  chevron: { color: '#7e8a9a', fontSize: 29 },
+  coachCard: { backgroundColor: '#101c2c', borderRadius: 20, padding: 17, flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  coachBadge: { width: 42, height: 42, borderRadius: 21, borderColor: '#167cff', borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
+  coachBadgeText: { color: '#49a0ff', fontSize: 13, fontWeight: '800' },
+  coachTitle: { color: '#fff', fontSize: 15, fontWeight: '750' },
+  coachBody: { color: '#f0f5fb', fontSize: 14, lineHeight: 20, marginTop: 10 },
+  coachNote: { color: '#9fb0c5', fontSize: 10, lineHeight: 15, marginTop: 8 },
+  coachArrow: { color: '#c3cede', fontSize: 25 },
+  emptyCard: { backgroundColor: '#fff', borderColor: '#e1e7ef', borderWidth: 1, borderRadius: 20, padding: 25, alignItems: 'center', gap: 10 },
+  emptyIcon: { width: 64, height: 64, borderRadius: 32, backgroundColor: '#eaf3ff', alignItems: 'center', justifyContent: 'center' },
+  emptyIconText: { color: '#0878ff', fontSize: 13, fontWeight: '850' },
+
+  captureHero: { backgroundColor: '#101c2c', borderRadius: 22, padding: 21, gap: 8 },
+  captureTitle: { color: '#fff', fontSize: 25, fontWeight: '800' },
+  captureCount: { color: '#fff', fontSize: 52, fontWeight: '850', marginTop: 10 },
+  preflightStatus: { backgroundColor: '#eef5ff', borderColor: '#d3e5ff', borderWidth: 1, borderRadius: 14, padding: 13, flexDirection: 'row', alignItems: 'center', gap: 11 },
+  preflightDot: { width: 11, height: 11, borderRadius: 6, backgroundColor: '#f0a239' },
+  preflightDotReady: { backgroundColor: '#28a36a' },
+  preflightTitle: { color: '#17304f', fontSize: 13, fontWeight: '750' },
+  diagnosticPanel: { backgroundColor: '#f8fafc', borderColor: '#e1e7ef', borderWidth: 1, borderRadius: 14, padding: 13, gap: 9 },
+  diagnosticTitle: { color: '#17304f', fontSize: 13, fontWeight: '750', marginBottom: 2 },
+  diagnosticRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  diagnosticDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: '#aab4c2' },
+  diagnosticDotActive: { backgroundColor: '#28a36a' },
+  diagnosticLabel: { flex: 1, color: '#526173', fontSize: 12 },
+  diagnosticValue: { color: '#7c8796', fontSize: 12, fontWeight: '700' },
+  diagnosticValueActive: { color: '#23875a' },
+  startRequirement: { backgroundColor: '#fff7e8', borderColor: '#f3d29a', borderWidth: 1, borderRadius: 12, padding: 11 },
+  startRequirementReady: { backgroundColor: '#ebf8f1', borderColor: '#b8e1cb' },
+  startRequirementText: { color: '#8a5a12', fontSize: 12, lineHeight: 18, fontWeight: '700' },
+  startRequirementTextReady: { color: '#237a51' },
+  guideHero: { backgroundColor: '#101c2c', borderRadius: 22, padding: 21, gap: 8 },
+  guideTitle: { color: '#fff', fontSize: 25, lineHeight: 31, fontWeight: '800' },
+  guideStep: { backgroundColor: '#fff', borderColor: '#e1e7ef', borderWidth: 1, borderRadius: 17, padding: 15, flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  guideNumber: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#0878ff', alignItems: 'center', justifyContent: 'center' },
+  guideNumberText: { color: '#fff', fontSize: 13, fontWeight: '800' },
+  tripHero: { backgroundColor: '#142131', borderRadius: 21, padding: 16, overflow: 'hidden' },
+  routeCanvas: { height: 135, backgroundColor: '#233448', borderRadius: 15, marginBottom: 15, overflow: 'hidden' },
+  routeStart: { position: 'absolute', left: 24, top: 48, width: 15, height: 15, borderRadius: 8, backgroundColor: '#fff', borderColor: '#0878ff', borderWidth: 4, zIndex: 2 },
+  routeEnd: { position: 'absolute', right: 23, top: 47, width: 16, height: 16, borderRadius: 3, backgroundColor: '#fff', borderColor: '#1c2838', borderWidth: 4, zIndex: 2 },
+  routeSegment: { position: 'absolute', height: 5, backgroundColor: '#1681ff', borderRadius: 3 },
+  tripTitle: { color: '#fff', fontSize: 23, fontWeight: '800', marginTop: 5 },
+  tripMeta: { color: '#b7c4d4', fontSize: 11, marginTop: 6 },
+  tripMetric: { flex: 1, backgroundColor: '#fff', borderColor: '#e0e7ef', borderWidth: 1, borderRadius: 15, padding: 12 },
+  tripMetricName: { color: '#566376', fontSize: 10 },
+  tripMetricValue: { color: '#101828', fontSize: 24, fontWeight: '850', marginTop: 5 },
+  tripMetricUnit: { color: '#8a95a5', fontSize: 9 },
+  tabs: { flexDirection: 'row', backgroundColor: '#e9edf2', borderRadius: 12, padding: 3 },
+  tab: { flex: 1, alignItems: 'center', paddingVertical: 9, borderRadius: 10 },
+  tabActive: { backgroundColor: '#fff' },
+  tabText: { color: '#687487', fontSize: 11, fontWeight: '650' },
+  tabTextActive: { color: '#101828' },
+  eventRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 9, borderBottomColor: '#edf1f5', borderBottomWidth: 1 },
+  eventDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#ff8a3d' },
+  eventTitle: { color: '#172033', fontSize: 13, fontWeight: '700' },
+  detailLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderBottomColor: '#edf1f5', borderBottomWidth: 1, paddingVertical: 6 },
+  detailValue: { color: '#101828', fontSize: 14, fontWeight: '750' },
+  pageIntro: { marginVertical: 4 },
+  pageTitle: { color: '#101828', fontSize: 29, fontWeight: '850', letterSpacing: -0.6 },
+  pageSubtitle: { color: '#718096', fontSize: 14, lineHeight: 21, marginTop: 5 },
+  tripListCard: { backgroundColor: '#fff', borderColor: '#dfe6ef', borderWidth: 1, borderRadius: 20, padding: 17, gap: 8 },
+  tripListTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  listScore: { width: 58, height: 58, borderRadius: 29, borderColor: '#0878ff', borderWidth: 5, alignItems: 'center', justifyContent: 'center' },
+  listScoreValue: { color: '#101828', fontSize: 18, fontWeight: '850' },
+  listScoreUnit: { color: '#8a95a5', fontSize: 8 },
+  qualityTrack: { height: 9, borderRadius: 5, backgroundColor: '#e5ebf2', overflow: 'hidden', marginTop: 5 },
+  qualityFill: { height: 9, borderRadius: 5, backgroundColor: '#0878ff' },
+  profileHero: { backgroundColor: '#fff', borderColor: '#e1e7ef', borderWidth: 1, borderRadius: 20, padding: 18, flexDirection: 'row', alignItems: 'center', gap: 14 },
+  avatar: { width: 58, height: 58, borderRadius: 29, backgroundColor: '#0f2745', alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: '#fff', fontSize: 18, fontWeight: '800' },
+  profileName: { color: '#101828', fontSize: 18, fontWeight: '800' },
+});

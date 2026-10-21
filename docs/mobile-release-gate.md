@@ -20,11 +20,10 @@ insurance use, validated driving scores, or autonomous-vehicle control.
 - Capture startup cancellation, active-session interruption handling, and
   serialized startup reads/exports/deletion. Device behavior remains unverified.
 
-No dependency lock is invented in this change. The authoring environment could
-not reach npm, so a valid lockfile must be resolved, installed, and reviewed in
-an environment with network access. Native CI deliberately fails with an
-explicit preflight message until the lock is committed. Do not switch it back
-to an unlocked install to make the release gate green.
+`mobile/package-lock.json` is now included as a candidate dependency lock.
+The native CI gate still requires `npm ci`, Expo compatibility checks, both
+bundle exports, and review of dependency changes. A passing JavaScript bundle
+is not a signed build or a physical-device result.
 
 ## 1. Unblock the GitHub runner
 
@@ -40,21 +39,17 @@ assume these workflow edits resolve an account-level blocker. Record the exact
 annotation, remediation, and a subsequent run ID. Vercel web deployment checks
 are separate from GitHub Actions and from native EAS signing.
 
-## 2. Resolve and commit the dependency lock
+## 2. Verify the dependency lock
 
-After this change is merged, run **Actions -> Mobile dependency lock -> Run
-workflow -> master**. Use an artifact from a SUCCESSFUL run only. Review its
-source commit, package manifest, lockfile, and hashes. Commit
-`mobile/package-lock.json` through a reviewed pull request against the same
-manifest. If the manifest has changed since resolution, resolve again.
-The workflow has read-only GitHub permissions; it never pushes a generated
-lock or grants itself write access.
+Review `mobile/package-lock.json` against `mobile/package.json`, then run the
+checks below at the exact candidate revision. If the manifest changes, resolve
+the lock again. **Mobile dependency lock** remains available as a read-only
+workflow for a fresh resolution; use an artifact from a successful run only.
 
 Equivalent local commands from the repository root, with Node.js 22:
 
 ```bash
 cd mobile
-npm install --package-lock-only --ignore-scripts --no-audit --no-fund
 npm ci
 npx --no-install expo install --check
 npm test
@@ -150,12 +145,11 @@ announcing deletion; it does not implement crash-atomic storage or recall files
 already shared externally. A foreground process kill can lose an unfinished
 trip. Expiry cleanup still runs on a later launch, not exactly at 24 hours.
 
-No native dependency installation, signed binaries, physical-device tests,
-or live EAS response validation were completed in the authoring environment.
 Unit tests use injected native adapters and synthetic EAS response fixtures.
 The preflight is a structural check; `npm ci` performs actual graph/integrity
-validation. Native builds, bundle exports, and the EAS API contract still need
-the online workflow runs. Do not mark those as passed based on these unit tests.
+validation. Native signed builds, physical-device behavior, and the live EAS
+API contract still need their own validation. Do not mark those as passed based
+on unit tests or JavaScript bundle exports.
 
 ## Primary references
 

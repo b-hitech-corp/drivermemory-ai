@@ -29,25 +29,57 @@ deploy it for you.
 ## Run the phone app
 
 Requires Node 22.13+, npm access, and a physical iPhone or Android phone.
-The dependency set follows Expo SDK 55's published compatibility manifest.
+The dependency set follows Expo SDK 57's published compatibility manifest.
 
 ```bash
 cd mobile
-npm install
+npm ci
 npx expo install --check
 npx expo start
 ```
+
+For an interface review without a car, tap **Load interface demo**. The app
+loads a clearly labeled synthetic trip so the score, metrics, and event timeline
+can be reviewed in Expo Go. Demo trips stay local and cannot be synced to the
+DriverMemory API.
 
 Use an SDK-compatible Expo Go client, or build a native app with
 `npm run ios` / `npm run android` and the corresponding native toolchain.
 An internal build profile is provided in `eas.json`; Apple/Expo credentials,
 signing, provisioning, and any build charges are your responsibility.
-Generate and review `package-lock.json` on the first successful installation,
-then commit it before establishing a reproducible release pipeline.
+The repository includes `package-lock.json` for reproducible installation.
+Re-run `npm ci`, `npx expo install --check`, the tests, and both bundle exports
+whenever the dependency manifest or lock changes.
 
-While parked, enable local collection and detection. Wait for eight seconds
-of reliable stationary speed readings, select human/assist/ADS/unknown, and
-confirm that you are the driver. Motion alone only suggests a possible trip.
+## Latest-trip driving snapshot
+
+The mobile dashboard now displays a provisional 0–100 **driving smoothness**
+score for the latest confirmed human-driven trip. It is calculated locally from
+reliable GPS speed and course intervals and requires a self-reported fixed phone
+mount. The display stays blank until there
+are at least 60 reliable intervals, at least 60% reliable coverage, and a trip
+lasting at least one minute. Braking, acceleration, and cornering components
+use 90th-percentile motion estimates. Possible hard braking, rapid acceleration,
+and sharp corner events use a 3 m/s² pilot threshold and are separated by six
+seconds per type. The overall score averages available components and applies
+a bounded event-rate penalty. These constants are uncalibrated pilot heuristics,
+not a validated safety, insurance, or driver-ranking model.
+
+The dashboard and event timeline use only the latest locally retained trip.
+There is no multi-trip history, route map, peer percentile, automatic camera
+event recognition, or coaching model. Phone gyroscope and accelerometer readings
+are sampled at about 10 Hz and summarized between GPS fixes with counts and peak
+magnitudes. They help suggest a possible trip, appear as separately labeled
+phone-sensor evidence beside possible events, and remain available in a manual
+export. They are not treated as calibrated vehicle-frame braking or cornering
+measurements. The
+direct API sync continues to send only its existing minimal GPS payload.
+
+While parked, secure the phone in a rigid support, confirm it will not be
+handled during the trip, then enable local collection and detection. Wait for
+eight seconds of reliable stationary speed readings, select
+human/assist/ADS/unknown, and confirm that you are the driver. Motion alone only
+suggests a possible trip.
 Enable the optional road camera before starting. It records one silent clip,
 up to 30 seconds or 20 MB, not continuous dashcam footage. Stop when safe;
 backgrounding the app stops capture. Review and manually tag a light only
@@ -57,6 +89,15 @@ with a new one.
 ## Direct driver-scoped API sync
 
 The app never contains a tenant-wide API key and never uploads automatically.
+The manual sync form is an internal pilot control and is hidden from the normal
+mobile interface. Enable it only for an engineering session with:
+
+```bash
+EXPO_PUBLIC_ENABLE_PILOT_SYNC=true npx expo start
+```
+
+Production users should authenticate through the future account flow; they
+should never type an API origin, driver ID, or device credential manually.
 After a trip is complete and reviewed while parked, the driver can explicitly
 sync the latest trip to:
 
@@ -64,7 +105,7 @@ sync the latest trip to:
 POST /v1/drivers/{driver_id}/phone-trip/telemetry
 ```
 
-The setup card accepts three in-memory values:
+The internal pilot card accepts three in-memory values:
 
 - the HTTPS DriverMemory API origin;
 - the external driver ID;
