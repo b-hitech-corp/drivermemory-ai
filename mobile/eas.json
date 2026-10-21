@@ -7,12 +7,26 @@
     "preview": {
       "distribution": "internal",
       "environment": "preview",
-      "android": { "buildType": "apk" },
-      "ios": { "simulator": false }
+      "android": {
+        "buildType": "apk"
+      },
+      "ios": {
+        "simulator": false
+      },
+      "env": {
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyCx0Ln2rqXcCgH6Awq90gIjdHekbbj3rjk",
+        "EXPO_PUBLIC_DRIVERMEMORY_API_URL": "https://api.drivermemory.com"
+      }
     },
     "production": {
       "autoIncrement": true,
-      "android": { "buildType": "app-bundle" }
+      "android": {
+        "buildType": "app-bundle"
+      },
+      "env": {
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyCx0Ln2rqXcCgH6Awq90gIjdHekbbj3rjk",
+        "EXPO_PUBLIC_DRIVERMEMORY_API_URL": "https://api.drivermemory.com"
+      }
     }
   },
   "submit": {
