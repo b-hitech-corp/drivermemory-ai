@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import * as cdk from 'aws-cdk-lib';
 import { ApiStack, StageConfig } from '../lib/api-stack';
+import { DataLakeStack } from '../lib/data-lake-stack';
 import { GithubOidcStack } from '../lib/github-oidc-stack';
 
 const app = new cdk.App();
@@ -21,10 +22,19 @@ new GithubOidcStack(app, 'DriverMemory-GithubOidc', {
   createProvider: app.node.tryGetContext('createOidcProvider') !== 'false',
 });
 
+// Where every synced trip lands for analytics and model training. Deployable on its own,
+// so the API can keep running on Railway while the data already lives in AWS.
+const dataLake = new DataLakeStack(app, 'DriverMemory-DataLake', {
+  env,
+  rawRetentionDays: Number(app.node.tryGetContext('rawRetentionDays') ?? 365),
+  externalWriter: app.node.tryGetContext('externalWriter') !== 'false',
+});
+
 for (const [stage, config] of Object.entries(stages)) {
   new ApiStack(app, `DriverMemory-${stage}`, {
     env,
     stage,
+    dataLake: stage === 'prod' ? { bucket: dataLake.bucket, key: dataLake.key } : undefined,
     config: {
       ...config,
       // CI can override per-stage values without editing cdk.json.

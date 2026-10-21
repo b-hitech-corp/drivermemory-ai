@@ -40,6 +40,8 @@ export interface StageConfig {
 export interface ApiStackProps extends cdk.StackProps {
   stage: string;
   config: StageConfig;
+  /** Shared data lake (prod). When omitted, the stage gets its own raw bucket. */
+  dataLake?: { bucket: s3.IBucket; key: kms.IKey };
 }
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
@@ -89,8 +91,8 @@ export class ApiStack extends cdk.Stack {
       removalPolicy: retain,
     });
 
-    // ---------- Raw evidence bucket ----------
-    const rawBucket = new s3.Bucket(this, 'RawBucket', {
+    // ---------- Raw evidence bucket (the shared data lake in prod) ----------
+    const rawBucket: s3.IBucket = props.dataLake?.bucket ?? new s3.Bucket(this, 'RawBucket', {
       encryption: s3.BucketEncryption.KMS,
       encryptionKey: dataKey,
       bucketKeyEnabled: true,
@@ -223,6 +225,7 @@ export class ApiStack extends cdk.Stack {
     const taskRole = service.taskDefinition.taskRole;
     rawBucket.grantReadWrite(taskRole);
     rawBucket.grantDelete(taskRole);
+    props.dataLake?.key.grantEncryptDecrypt(taskRole);
     taskRole.addToPrincipalPolicy(new iam.PolicyStatement({
       actions: ['s3:ListBucketVersions'],
       resources: [rawBucket.bucketArn],
