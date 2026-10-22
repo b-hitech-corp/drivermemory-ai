@@ -128,11 +128,22 @@ uploads, derives canonical GNSS motion evidence, and requires an active
 server-side `telemetry_ingest` consent. Raw phone IMU axes are never required
 for direct API sync and are not treated as vehicle-frame evidence.
 
-Set a non-secret default API origin at build time if useful:
+For local Expo Go development, copy the public configuration and restart Metro:
 
 ```bash
-EXPO_PUBLIC_DRIVERMEMORY_API_URL=https://your-api.example npx expo start
+cp .env.example .env
+npx expo start --clear
 ```
+
+PowerShell equivalent:
+
+```powershell
+Copy-Item .env.example .env
+npx.cmd expo start --clear
+```
+
+EAS preview and production builds receive the same public values from
+`eas.json` or the matching EAS environment.
 
 Do not put a credential in an `EXPO_PUBLIC_...` variable. Expo public variables
 are part of the client bundle.

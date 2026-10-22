@@ -550,6 +550,7 @@ function DriverMemoryApp() {
           <TextInput accessibilityLabel="Password" value={password} onChangeText={setPassword} secureTextEntry textContentType={authMode === 'signup' ? 'newPassword' : 'password'} autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'} placeholder="At least 8 characters" placeholderTextColor="#8a96a8" style={s.authInput} />
           {authMode === 'signup' && <><Text style={s.fieldLabel}>Confirm password</Text><TextInput accessibilityLabel="Confirm password" value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry textContentType="newPassword" autoComplete="new-password" placeholder="Enter your password again" placeholderTextColor="#8a96a8" style={s.authInput} /></>}
           <View style={s.authConsentRow}><View style={[s.authConsentIcon, shareConsent && s.authConsentIconActive]}><Text style={[s.authConsentIconText, shareConsent && s.authConsentIconTextActive]}>{shareConsent ? '✓' : '⌂'}</Text></View><View style={{ flex: 1 }}><Text style={s.authConsentTitle}>{shareConsent ? 'Manual trip sync enabled' : 'Local trips only'}</Text><Text style={s.authConsentBody}>{shareConsent ? 'Nothing uploads automatically. You choose Sync after reviewing a trip.' : 'You can enable secure sync later from Profile.'}</Text></View></View>
+          {!FIREBASE_API_KEY && <Text accessibilityRole="alert" style={s.error}>Account sign-in is not configured in this local app session. Restart Expo after adding the public Firebase configuration.</Text>}
           {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
           <Button title={authBusy ? 'Please wait…' : authMode === 'signup' ? 'Create account' : 'Sign in'} disabled={authBusy || !FIREBASE_API_KEY} onPress={() => authenticate(authMode)} />
           {authMode === 'signin' && <Pressable accessibilityRole="button" disabled={authBusy} onPress={resetPassword} style={s.forgotButton}><Text style={s.forgotText}>Forgot password?</Text></Pressable>}
@@ -688,8 +689,8 @@ function DriverMemoryApp() {
       </> : <>
         <Text style={s.h2}>Your account</Text>
         <Text style={s.muted}>Create an account to sync reviewed trips and keep a pseudonymous DriverMemory profile. You can continue recording locally without one.</Text>
-        <Button title="Create account" disabled={authBusy || !FIREBASE_API_KEY} onPress={() => openAuth('signup', 'profile')} />
-        <Button title="Sign in" secondary disabled={authBusy || !FIREBASE_API_KEY} onPress={() => openAuth('signin', 'profile')} />
+        <Button title="Create account" disabled={authBusy} onPress={() => openAuth('signup', 'profile')} />
+        <Button title="Sign in" secondary disabled={authBusy} onPress={() => openAuth('signin', 'profile')} />
       </>}
     </View>}
     <Button title="Revoke collection and delete local data" secondary onPress={erase} />
