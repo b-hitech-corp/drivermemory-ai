@@ -1,14 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, KeyboardAvoidingView, Platform, StatusBar, ScrollView, View, Text, Pressable, Switch, TextInput, StyleSheet, ImageBackground, Modal } from 'react-native';
+import { Alert, AppState, Image, KeyboardAvoidingView, Platform, StatusBar, ScrollView, View, Text, Pressable, Switch, TextInput, StyleSheet, ImageBackground, Modal } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
+import * as ImagePicker from 'expo-image-picker';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import * as Crypto from 'expo-crypto';
 import { MotionGate, newTrip, demoTrip, summarize, drivingInsights, portableProfile, addSignalAnnotation, exportableTrip, MAX_SAMPLES } from './src/core.mjs';
 import { createMobileSession, deleteMobileAccount, fetchDriverProfile, revokeMobileConsent, syncPhoneTrip } from './src/api.mjs';
-import { deleteFirebaseUser, sendPasswordReset, signIn, signUp, validIdToken } from './src/auth.mjs';
+import { deleteFirebaseUser, sendPasswordReset, signIn, signUp, updateFirebaseProfile, validIdToken } from './src/auth.mjs';
 import { clearSession, loadSession, saveSession } from './src/session-store';
 import { loadOnboarding, saveOnboarding } from './src/onboarding-store';
+import { clearLocalProfile, loadLocalProfile, saveLocalProfile } from './src/profile-store';
 import appConfig from './app.json';
 
 // Public build-time configuration. Neither value is a secret.
@@ -131,6 +133,19 @@ function EmptyCard({ title, body, action, onPress }) {
   return <View style={s.emptyCard}><View style={s.emptyIcon}><Text style={s.emptyIconText}>DRM</Text></View><Text style={s.h2}>{title}</Text><Text style={[s.muted, { textAlign: 'center' }]}>{body}</Text>{action && <Button title={action} onPress={onPress} />}</View>;
 }
 
+function ProfilePhotoEditor({ uri, initials, onPick, onRemove, disabled = false }) {
+  return <View style={s.photoEditor}><Pressable accessibilityRole="button" accessibilityLabel={uri ? 'Change profile photo' : 'Add profile photo'} disabled={disabled} onPress={onPick} style={s.photoEditorAvatar}>
+    {uri ? <Image source={{ uri }} style={s.photoEditorImage} /> : <Text style={s.photoEditorInitials}>{initials || 'DM'}</Text>}
+    <View style={s.photoEditBadge}><Text style={s.photoEditBadgeText}>+</Text></View>
+  </Pressable><View style={{ flex: 1 }}><Text style={s.photoEditorTitle}>{uri ? 'Change profile photo' : 'Add a profile photo'}</Text><Text style={s.photoEditorBody}>Optional. Stored on this phone in this version.</Text>{uri && <Pressable accessibilityRole="button" disabled={disabled} onPress={onRemove}><Text style={s.photoRemoveText}>Remove photo</Text></Pressable>}</View>
+  </View>;
+}
+
+function nameParts(displayName) {
+  const parts = typeof displayName === 'string' ? displayName.trim().split(/\s+/).filter(Boolean) : [];
+  return { firstName: parts.shift() || '', lastName: parts.join(' ') };
+}
+
 function tripDistanceKm(value) {
   if (!value?.samples?.length) return 0;
   let meters = 0;
@@ -156,6 +171,8 @@ function DriverMemoryApp() {
   const [pace, setPace] = useState('balanced');
   const [account, setAccount] = useState(null), [email, setEmail] = useState(''), [password, setPassword] = useState(''), [confirmPassword, setConfirmPassword] = useState(''), [authBusy, setAuthBusy] = useState(false);
   const [authMode, setAuthMode] = useState('signup'), [authReturn, setAuthReturn] = useState('account_choice');
+  const [userProfile, setUserProfile] = useState({ firstName: '', lastName: '', photoUri: null });
+  const [firstName, setFirstName] = useState(''), [lastName, setLastName] = useState(''), [profilePhotoDraft, setProfilePhotoDraft] = useState(null), [profileBusy, setProfileBusy] = useState(false);
   const [shareConsent, setShareConsent] = useState(false);
   const [syncing, setSyncing] = useState(false), [syncResult, setSyncResult] = useState(null), [serverProfile, setServerProfile] = useState(null);
   const [now, setNow] = useState(Date.now());
@@ -202,9 +219,15 @@ function DriverMemoryApp() {
   useEffect(() => {
     mounted.current = true;
     const loadEpoch = privacyEpoch.current;
-    Promise.all([loadSession(), persist(loadLatest).catch(error => { displayError(error); return null; }), loadOnboarding()]).then(([saved, savedTrip, onboarding]) => {
+    Promise.all([loadSession(), persist(loadLatest).catch(error => { displayError(error); return null; }), loadOnboarding(), loadLocalProfile()]).then(([saved, savedTrip, onboarding, localProfile]) => {
       if (!mounted.current || privacyEpoch.current !== loadEpoch) return;
-      if (saved) { accountRef.current = saved; setAccount(saved); }
+      if (saved) {
+        accountRef.current = saved; setAccount(saved);
+        const fallback = nameParts(saved.displayName);
+        setUserProfile(localProfile?.uid === saved.uid
+          ? { firstName: fallback.firstName || localProfile.firstName, lastName: fallback.lastName || localProfile.lastName, photoUri: localProfile.photoUri || saved.photoUrl || null }
+          : { ...fallback, photoUri: saved.photoUrl || null });
+      }
       setLatest(savedTrip);
       setGuestPromptVisible(!saved);
       let stage = onboarding.stage;
@@ -268,6 +291,7 @@ function DriverMemoryApp() {
     setAuthReturn(returnTo);
     setPassword('');
     setConfirmPassword('');
+    if (mode === 'signup') { setFirstName(''); setLastName(''); setProfilePhotoDraft(null); }
     setError('');
     setScreen('auth');
   }
@@ -420,17 +444,41 @@ function DriverMemoryApp() {
     deviceSession.current = session;
     return session;
   }
+  async function chooseProfilePhoto() {
+    if (profileBusy || authBusy) return;
+    setError('');
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) throw new Error('Photo library access is needed to choose an optional profile photo.');
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: true, aspect: [1, 1], quality: 0.75 });
+      if (!result.canceled && result.assets?.[0]?.uri) setProfilePhotoDraft(result.assets[0].uri);
+    } catch (e) { displayError(e); }
+  }
   async function authenticate(kind) {
     if (authBusy) return;
     setAuthBusy(true); setError('');
     try {
       if (kind === 'signup' && password !== confirmPassword) throw new Error('Passwords do not match.');
-      const session = await (kind === 'signup' ? signUp : signIn)({ apiKey: FIREBASE_API_KEY, email, password });
+      const cleanFirstName = firstName.trim(), cleanLastName = lastName.trim();
+      if (kind === 'signup' && (!cleanFirstName || !cleanLastName)) throw new Error('Enter your first and last name.');
+      const session = await (kind === 'signup' ? signUp : signIn)({ apiKey: FIREBASE_API_KEY, email, password, displayName: kind === 'signup' ? `${cleanFirstName} ${cleanLastName}` : undefined });
       await saveSession(session);
+      let nextProfile, profileWarning = '';
+      if (kind === 'signup') {
+        nextProfile = { firstName: cleanFirstName, lastName: cleanLastName, photoUri: null };
+        try { nextProfile = await saveLocalProfile({ uid: session.uid, firstName: cleanFirstName, lastName: cleanLastName, photoSourceUri: profilePhotoDraft, previousPhotoUri: null }); }
+        catch (photoError) { profileWarning = `Account created, but the optional photo could not be saved: ${photoError.message}`; }
+      } else {
+        const localProfile = await loadLocalProfile();
+        const fallback = nameParts(session.displayName);
+        nextProfile = localProfile?.uid === session.uid
+          ? { firstName: fallback.firstName || localProfile.firstName, lastName: fallback.lastName || localProfile.lastName, photoUri: localProfile.photoUri || session.photoUrl || null }
+          : { ...fallback, photoUri: session.photoUrl || null };
+      }
       accountRef.current = session; deviceSession.current = null;
       if (mounted.current) {
-        setAccount(session); setPassword(''); setConfirmPassword(''); setGuestPromptVisible(false);
-        setStatus(kind === 'signup' ? 'Account created. You are signed in.' : 'Signed in.');
+        setAccount(session); setUserProfile(nextProfile); setPassword(''); setConfirmPassword(''); setProfilePhotoDraft(null); setGuestPromptVisible(false);
+        setStatus(profileWarning || (kind === 'signup' ? 'Account created. You are signed in.' : 'Signed in.'));
         const completingFirstRun = authReturn === 'account_choice';
         rememberOnboarding(completingFirstRun ? 'setup' : 'complete', completingFirstRun ? 'setup' : authReturn, shareConsent);
       }
@@ -444,16 +492,18 @@ function DriverMemoryApp() {
   async function signOut() {
     syncAbort.current?.abort(); syncAbort.current = null; deviceSession.current = null; accountRef.current = null;
     await clearSession().catch(() => {});
-    setAccount(null); setShareConsent(false); setGuestPromptVisible(true); setSyncResult(null); setServerProfile(null); setStatus('Signed out.');
+    setAccount(null); setUserProfile({ firstName: '', lastName: '', photoUri: null }); setShareConsent(false); setGuestPromptVisible(true); setSyncResult(null); setServerProfile(null); setStatus('Signed out.');
     void saveOnboarding({ stage: 'complete', shareConsent: false }).catch(() => {});
   }
   async function deleteAccount() {
     if (!accountRef.current || authBusy) return;
     setAuthBusy(true); setError('');
     try {
+      const deletedUid = accountRef.current.uid;
       const idToken = await freshIdToken();
       if (API_ORIGIN) await deleteMobileAccount({ apiOrigin: API_ORIGIN, idToken });
       await deleteFirebaseUser({ apiKey: FIREBASE_API_KEY, idToken });
+      await clearLocalProfile(deletedUid).catch(() => {});
       await signOut();
       await erase();
       if (mounted.current) setStatus('Your account, synced trips and local data have been deleted.');
@@ -466,6 +516,30 @@ function DriverMemoryApp() {
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: () => { void deleteAccount(); } },
     ]);
+  }
+  function openProfileEditor() {
+    const fallback = nameParts(account?.displayName);
+    setFirstName(userProfile.firstName || fallback.firstName);
+    setLastName(userProfile.lastName || fallback.lastName);
+    setProfilePhotoDraft(userProfile.photoUri || account?.photoUrl || null);
+    setError('');
+    setScreen('edit_profile');
+  }
+  async function saveProfileEdits() {
+    if (!accountRef.current || profileBusy) return;
+    const cleanFirstName = firstName.trim(), cleanLastName = lastName.trim();
+    if (!cleanFirstName || !cleanLastName) { displayError('Enter your first and last name.'); return; }
+    setProfileBusy(true); setError('');
+    try {
+      await freshIdToken();
+      const updatedSession = await updateFirebaseProfile({ apiKey: FIREBASE_API_KEY, session: accountRef.current, displayName: `${cleanFirstName} ${cleanLastName}` });
+      await saveSession(updatedSession);
+      accountRef.current = updatedSession;
+      if (mounted.current) setAccount(updatedSession);
+      const localProfile = await saveLocalProfile({ uid: updatedSession.uid, firstName: cleanFirstName, lastName: cleanLastName, photoSourceUri: profilePhotoDraft, previousPhotoUri: userProfile.photoUri });
+      if (mounted.current) { setAccount(updatedSession); setUserProfile(localProfile); setProfilePhotoDraft(null); setStatus('Profile updated.'); setScreen('profile'); }
+    } catch (e) { displayError(e); }
+    finally { if (mounted.current) setProfileBusy(false); }
   }
   async function completeSetup() {
     setBusy(true); setError('');
@@ -499,6 +573,9 @@ function DriverMemoryApp() {
     : insights.components.braking >= insights.components.acceleration
       ? `Your braking smoothness is your strongest signal at ${insights.components.braking}/100.`
       : `Your acceleration smoothness is your strongest signal at ${insights.components.acceleration}/100.`;
+  const profileFullName = [userProfile.firstName, userProfile.lastName].filter(Boolean).join(' ') || account?.displayName || '';
+  const profileInitials = profileFullName ? profileFullName.split(/\s+/).slice(0, 2).map(value => value[0]).join('').toUpperCase() : 'DM';
+  const draftInitials = [firstName, lastName].filter(Boolean).map(value => value.trim()[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'DM';
 
   if (screen === 'loading') return <SafeAreaView style={s.loadingScreen}>
     <View style={s.loadingMark}><Text style={s.loadingMarkText}>DRM</Text></View>
@@ -544,6 +621,9 @@ function DriverMemoryApp() {
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.authPage}>
         <View style={s.authIntro}><View style={s.authIcon}><Text style={s.authIconText}>{authMode === 'signup' ? '+' : '→'}</Text></View><Text style={s.authTitle}>{authMode === 'signup' ? 'Create your account' : 'Welcome back'}</Text><Text style={s.authSubtitle}>{authMode === 'signup' ? 'Save your identity and build a private driving profile across devices.' : 'Sign in to access your DriverMemory profile and sync controls.'}</Text></View>
         <View style={s.authCard}>
+          {authMode === 'signup' && <><ProfilePhotoEditor uri={profilePhotoDraft} initials={draftInitials} onPick={chooseProfilePhoto} onRemove={() => setProfilePhotoDraft(null)} disabled={authBusy} />
+            <View style={s.nameFields}><View style={{ flex: 1 }}><Text style={s.fieldLabel}>First name</Text><TextInput accessibilityLabel="First name" value={firstName} onChangeText={setFirstName} autoCapitalize="words" textContentType="givenName" autoComplete="name-given" placeholder="First name" placeholderTextColor="#8a96a8" style={s.authInput} /></View><View style={{ flex: 1 }}><Text style={s.fieldLabel}>Last name</Text><TextInput accessibilityLabel="Last name" value={lastName} onChangeText={setLastName} autoCapitalize="words" textContentType="familyName" autoComplete="name-family" placeholder="Last name" placeholderTextColor="#8a96a8" style={s.authInput} /></View></View>
+          </>}
           <Text style={s.fieldLabel}>Email address</Text>
           <TextInput accessibilityLabel="Email" value={email} onChangeText={setEmail} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" textContentType="emailAddress" autoComplete="email" placeholder="you@example.com" placeholderTextColor="#8a96a8" style={s.authInput} />
           <Text style={s.fieldLabel}>Password</Text>
@@ -557,6 +637,21 @@ function DriverMemoryApp() {
         </View>
         <Pressable accessibilityRole="button" onPress={() => { setError(''); setPassword(''); setConfirmPassword(''); setAuthMode(authMode === 'signup' ? 'signin' : 'signup'); }} style={s.authSwitch}><Text style={s.authSwitchText}>{authMode === 'signup' ? 'Already have an account? ' : 'New to DriverMemory? '}<Text style={s.authSwitchLink}>{authMode === 'signup' ? 'Sign in' : 'Create account'}</Text></Text></Pressable>
         <Text style={s.authLegal}>Your email is used for authentication. Trips remain private unless you explicitly enable sharing and sync a reviewed trip.</Text>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  </SafeAreaView>;
+
+  if (screen === 'edit_profile') return <SafeAreaView style={s.authScreen}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <View style={s.authHeader}><Pressable accessibilityRole="button" accessibilityLabel="Back to profile" onPress={() => { setError(''); setProfilePhotoDraft(null); setScreen('profile'); }} style={s.authBack}><Text style={s.backText}>‹</Text></Pressable><Text style={s.authHeaderBrand}>Edit profile</Text><View style={s.authBack} /></View>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.editProfilePage}>
+        <View style={s.editProfileHero}><Text style={s.accountEyebrow}>PERSONAL DETAILS</Text><Text style={s.editProfileTitle}>Make this profile yours</Text><Text style={s.editProfileBody}>Your name is attached to your Firebase account. The optional photo remains on this phone for now.</Text></View>
+        <View style={s.authCard}><ProfilePhotoEditor uri={profilePhotoDraft} initials={draftInitials} onPick={chooseProfilePhoto} onRemove={() => setProfilePhotoDraft(null)} disabled={profileBusy} />
+          <Text style={s.fieldLabel}>First name</Text><TextInput accessibilityLabel="First name" value={firstName} onChangeText={setFirstName} autoCapitalize="words" textContentType="givenName" autoComplete="name-given" placeholder="First name" placeholderTextColor="#8a96a8" style={s.authInput} />
+          <Text style={s.fieldLabel}>Last name</Text><TextInput accessibilityLabel="Last name" value={lastName} onChangeText={setLastName} autoCapitalize="words" textContentType="familyName" autoComplete="name-family" placeholder="Last name" placeholderTextColor="#8a96a8" style={s.authInput} />
+          {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
+          <Button title={profileBusy ? 'Saving…' : 'Save profile'} disabled={profileBusy} onPress={saveProfileEdits} />
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   </SafeAreaView>;
@@ -667,7 +762,7 @@ function DriverMemoryApp() {
   </Page>;
 
   return <Page screen="profile" onChange={setScreen} title="Profile" {...menuProps}>
-    <View style={[s.profileHero, account && s.profileHeroSigned]}><View style={[s.avatar, account && s.avatarSigned]}><Text style={s.avatarText}>{account?.email ? account.email.slice(0, 2).toUpperCase() : 'DM'}</Text></View><View style={{ flex: 1 }}><Text style={s.profileName}>{account ? account.email : 'Guest driver'}</Text><Text style={s.profileSubtitle}>{account ? 'Your private DriverMemory account' : 'Your trips currently stay on this phone'}</Text></View><View style={[s.profileBadge, account && s.profileBadgeSigned]}><Text style={[s.profileBadgeText, account && s.profileBadgeTextSigned]}>{account ? 'SIGNED IN' : 'LOCAL'}</Text></View></View>
+    <View style={[s.profileHero, account && s.profileHeroSigned]}><View style={[s.avatar, account && s.avatarSigned]}>{account && userProfile.photoUri ? <Image source={{ uri: userProfile.photoUri }} style={s.avatarImage} /> : <Text style={s.avatarText}>{account ? profileInitials : 'DM'}</Text>}</View><View style={{ flex: 1 }}><Text style={s.profileName}>{account ? profileFullName || 'Add your name' : 'Guest driver'}</Text><Text style={s.profileSubtitle}>{account ? account.email : 'Your trips currently stay on this phone'}</Text></View><View style={[s.profileBadge, account && s.profileBadgeSigned]}><Text style={[s.profileBadgeText, account && s.profileBadgeTextSigned]}>{account ? 'SIGNED IN' : 'LOCAL'}</Text></View></View>
 
     {!recording && !account && <View style={s.guestAccountPanel}>
       <View style={s.guestAccountGlow} />
@@ -686,6 +781,7 @@ function DriverMemoryApp() {
       <View style={s.signedAccountTop}><View><Text style={s.eyebrow}>ACCOUNT & SYNC</Text><Text style={s.h2}>Your DriverMemory account</Text></View><View style={s.secureBadge}><Text style={s.secureBadgeText}>✓ SECURE</Text></View></View>
       <View style={s.accountEmailRow}><View style={s.accountEmailIcon}><Text style={s.accountEmailIconText}>@</Text></View><View style={{ flex: 1 }}><Text style={s.accountEmailLabel}>SIGNED IN AS</Text><Text style={s.accountEmailValue}>{account.email}</Text></View></View>
       <View style={s.syncPreferenceBox}><Toggle label="Allow manual sync for reviewed trips" value={shareConsent} disabled={syncing} onChange={updateSharePreference} /><Text style={s.syncPreferenceHelp}>{shareConsent ? 'Sync is available after you review a driver trip. Uploads never start automatically.' : 'Trips and driving evidence remain on this phone.'}</Text></View>
+      <Button title={profileFullName ? 'Edit personal details' : 'Add name and photo'} disabled={profileBusy || authBusy} onPress={openProfileEditor} />
       <Button title="Sign out" secondary disabled={authBusy || syncing} onPress={signOut} />
     </View>}
 
@@ -828,6 +924,7 @@ const s = StyleSheet.create({
   authTitle: { color: '#101828', fontSize: 29, fontWeight: '850', letterSpacing: -0.6, textAlign: 'center' },
   authSubtitle: { color: '#6d7a8d', fontSize: 13, lineHeight: 20, textAlign: 'center', marginTop: 8 },
   authCard: { backgroundColor: '#fff', borderColor: '#e0e7ef', borderWidth: 1, borderRadius: 22, padding: 18, gap: 9, shadowColor: '#15233d', shadowOpacity: 0.06, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 2 },
+  nameFields: { flexDirection: 'row', gap: 10 },
   fieldLabel: { color: '#26364b', fontSize: 11, fontWeight: '750', marginTop: 4 },
   authInput: { minHeight: 51, borderColor: '#d5deea', borderWidth: 1, paddingHorizontal: 14, color: '#101828', backgroundColor: '#f8fafc', borderRadius: 13, fontSize: 14 },
   authConsentRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 11, backgroundColor: '#f3f7fb', borderRadius: 14, padding: 12, marginTop: 5 },
@@ -843,6 +940,19 @@ const s = StyleSheet.create({
   authSwitchText: { color: '#69768a', fontSize: 13 },
   authSwitchLink: { color: '#0878ff', fontWeight: '800' },
   authLegal: { color: '#8994a4', fontSize: 10, lineHeight: 16, textAlign: 'center', paddingHorizontal: 18 },
+  photoEditor: { flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: '#f5f9fd', borderColor: '#e1e9f2', borderWidth: 1, borderRadius: 16, padding: 13, marginBottom: 3 },
+  photoEditorAvatar: { width: 70, height: 70, borderRadius: 24, backgroundColor: '#0f2745', alignItems: 'center', justifyContent: 'center' },
+  photoEditorImage: { width: 70, height: 70, borderRadius: 24 },
+  photoEditorInitials: { color: '#fff', fontSize: 20, fontWeight: '850' },
+  photoEditBadge: { position: 'absolute', right: -4, bottom: -4, width: 25, height: 25, borderRadius: 13, backgroundColor: '#0878ff', borderColor: '#fff', borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
+  photoEditBadgeText: { color: '#fff', fontSize: 17, lineHeight: 19, fontWeight: '800' },
+  photoEditorTitle: { color: '#172033', fontSize: 13, fontWeight: '800' },
+  photoEditorBody: { color: '#748196', fontSize: 9, lineHeight: 14, marginTop: 3 },
+  photoRemoveText: { color: '#b42318', fontSize: 9, fontWeight: '750', marginTop: 6 },
+  editProfilePage: { padding: 20, paddingBottom: 40, gap: 16 },
+  editProfileHero: { backgroundColor: '#101c2c', borderRadius: 22, padding: 20 },
+  editProfileTitle: { color: '#fff', fontSize: 25, lineHeight: 31, fontWeight: '850', marginTop: 7 },
+  editProfileBody: { color: '#b5c3d6', fontSize: 11, lineHeight: 17, marginTop: 8 },
 
   setupHeader: { minHeight: 62, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#fff' },
   backText: { color: '#111827', fontSize: 34, lineHeight: 38 },
@@ -958,6 +1068,7 @@ const s = StyleSheet.create({
   profileHeroSigned: { borderColor: '#cfe3ff', backgroundColor: '#f8fbff' },
   avatar: { width: 58, height: 58, borderRadius: 29, backgroundColor: '#0f2745', alignItems: 'center', justifyContent: 'center' },
   avatarSigned: { backgroundColor: '#0878ff' },
+  avatarImage: { width: 58, height: 58, borderRadius: 29 },
   avatarText: { color: '#fff', fontSize: 18, fontWeight: '800' },
   profileName: { color: '#101828', fontSize: 18, fontWeight: '800' },
   profileSubtitle: { color: '#748196', fontSize: 11, lineHeight: 16, marginTop: 3 },

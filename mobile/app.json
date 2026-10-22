@@ -65,6 +65,13 @@
         }
       ],
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "DriverMemory lets you choose an optional profile photo.",
+          "microphonePermission": false
+        }
+      ],
+      [
         "expo-video",
         {
           "supportsBackgroundPlayback": false,

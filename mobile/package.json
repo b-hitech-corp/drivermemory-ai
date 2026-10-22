@@ -13,14 +13,15 @@
     "bundle:android": "expo export --platform android --output-dir dist-android"
   },
   "dependencies": {
-    "expo": "~57.0.30",
+    "expo": "~57.0.31",
     "expo-camera": "~57.0.6",
     "expo-crypto": "~57.0.4",
     "expo-file-system": "~57.0.7",
-    "expo-location": "~57.0.21",
+    "expo-image-picker": "~57.0.20",
+    "expo-location": "~57.0.22",
     "expo-secure-store": "~57.0.4",
     "expo-sensors": "~57.0.3",
-    "expo-sharing": "~57.0.23",
+    "expo-sharing": "~57.0.24",
     "expo-splash-screen": "~57.0.10",
     "expo-video": "~57.0.5",
     "react": "19.2.3",

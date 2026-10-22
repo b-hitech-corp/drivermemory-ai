@@ -76,6 +76,8 @@ function sessionFrom(payload, now, email) {
   return {
     uid: payload.localId || payload.user_id || null,
     email: payload.email || email || null,
+    displayName: payload.displayName || payload.display_name || null,
+    photoUrl: payload.photoUrl || payload.photo_url || null,
     idToken,
     refreshToken,
     expiresAtMs: now + expiresIn * 1000,
@@ -89,9 +91,10 @@ export function validateCredentials(email, password) {
   return { email: cleanEmail, password };
 }
 
-export async function signUp({ apiKey, email, password, fetchImpl, now = Date.now() }) {
+export async function signUp({ apiKey, email, password, displayName, fetchImpl, now = Date.now() }) {
   const creds = validateCredentials(email, password);
-  const payload = await call(`${IDENTITY}/accounts:signUp?key=${requireKey(apiKey)}`, { ...creds, returnSecureToken: true }, { fetchImpl });
+  const cleanName = typeof displayName === 'string' ? displayName.trim().replace(/\s+/g, ' ') : '';
+  const payload = await call(`${IDENTITY}/accounts:signUp?key=${requireKey(apiKey)}`, { ...creds, ...(cleanName ? { displayName: cleanName } : {}), returnSecureToken: true }, { fetchImpl });
   return sessionFrom(payload, now, creds.email);
 }
 
@@ -107,6 +110,27 @@ export async function sendPasswordReset({ apiKey, email, fetchImpl }) {
   await call(`${IDENTITY}/accounts:sendOobCode?key=${requireKey(apiKey)}`, { requestType: 'PASSWORD_RESET', email: cleanEmail }, { fetchImpl });
 }
 
+export async function updateFirebaseProfile({ apiKey, session, displayName, fetchImpl, now = Date.now() }) {
+  if (!session?.idToken) throw new AuthError('Sign in to update your profile.');
+  const cleanName = typeof displayName === 'string' ? displayName.trim().replace(/\s+/g, ' ') : '';
+  if (cleanName.length < 2 || cleanName.length > 100) throw new AuthError('Enter your first and last name.');
+  const payload = await call(`${IDENTITY}/accounts:update?key=${requireKey(apiKey)}`, {
+    idToken: session.idToken,
+    displayName: cleanName,
+    returnSecureToken: true,
+  }, { fetchImpl });
+  return {
+    ...session,
+    uid: payload.localId || session.uid,
+    email: payload.email || session.email,
+    displayName: payload.displayName || cleanName,
+    photoUrl: payload.photoUrl || session.photoUrl || null,
+    idToken: payload.idToken || session.idToken,
+    refreshToken: payload.refreshToken || session.refreshToken,
+    expiresAtMs: payload.expiresIn ? now + Number(payload.expiresIn) * 1000 : session.expiresAtMs,
+  };
+}
+
 export async function refreshSession({ apiKey, session, fetchImpl, now = Date.now() }) {
   if (!session?.refreshToken) throw new AuthError('Sign in to continue.');
   const payload = await call(
@@ -114,7 +138,15 @@ export async function refreshSession({ apiKey, session, fetchImpl, now = Date.no
     { grant_type: 'refresh_token', refresh_token: session.refreshToken },
     { fetchImpl, form: true },
   );
-  return { ...sessionFrom(payload, now, session.email), email: session.email, uid: payload.user_id || session.uid };
+  const refreshed = sessionFrom(payload, now, session.email);
+  return {
+    ...session,
+    ...refreshed,
+    email: session.email,
+    uid: payload.user_id || session.uid,
+    displayName: refreshed.displayName || session.displayName || null,
+    photoUrl: refreshed.photoUrl || session.photoUrl || null,
+  };
 }
 
 /** Returns [idToken, session]; the session is refreshed when it is close to expiry. */

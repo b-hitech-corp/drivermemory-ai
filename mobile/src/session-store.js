@@ -16,8 +16,8 @@ export async function loadSession() {
 }
 
 export async function saveSession(session) {
-  const { uid, email, refreshToken, idToken, expiresAtMs } = session;
-  await SecureStore.setItemAsync(KEY, JSON.stringify({ uid, email, refreshToken, idToken, expiresAtMs }), OPTIONS);
+  const { uid, email, displayName, photoUrl, refreshToken, idToken, expiresAtMs } = session;
+  await SecureStore.setItemAsync(KEY, JSON.stringify({ uid, email, displayName, photoUrl, refreshToken, idToken, expiresAtMs }), OPTIONS);
 }
 
 export async function clearSession() {

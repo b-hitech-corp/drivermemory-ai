@@ -55,6 +55,7 @@ interact with the app while driving.
 Declare the following data sent off the device:
 
 - email address, used for account authentication;
+- first and last name, used for the user's account profile;
 - pseudonymous user ID, used to associate consent, trips and profiles;
 - trip start/end time;
 - sample timestamps, speed, heading and GPS accuracy;
@@ -69,12 +70,15 @@ not use advertising tracking.
 Do not declare route coordinates, microphone audio, background location,
 road-camera video or raw accelerometer/gyroscope axes as server-collected data:
 the v1 sync payload does not upload them. The app does request foreground
-location and optional camera access for on-device features.
+location, optional camera access, and optional photo-library access for
+on-device features. The optional profile photo stays on the device and is not
+server-collected in v1.
 
 ## Review instructions
 
-1. Create an account in the app with an email address and a password of at least
-   eight characters. No invitation or paid subscription is required.
+1. Create an account in the app with a first name, last name, email address and
+   a password of at least eight characters. The profile photo is optional. No
+   invitation or paid subscription is required.
 2. The **Load interface demo** action displays clearly labelled synthetic data
    and lets reviewers inspect Home, Trips, Insights and Profile without driving.
 3. Real capture requires a physical phone, foreground location permission and a
