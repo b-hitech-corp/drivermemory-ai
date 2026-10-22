@@ -667,32 +667,41 @@ function DriverMemoryApp() {
   </Page>;
 
   return <Page screen="profile" onChange={setScreen} title="Profile" {...menuProps}>
-    <View style={s.profileHero}><View style={s.avatar}><Text style={s.avatarText}>DM</Text></View><View><Text style={s.profileName}>DriverMemory AI</Text><Text style={s.muted}>Private phone profile</Text></View></View>
+    <View style={[s.profileHero, account && s.profileHeroSigned]}><View style={[s.avatar, account && s.avatarSigned]}><Text style={s.avatarText}>{account?.email ? account.email.slice(0, 2).toUpperCase() : 'DM'}</Text></View><View style={{ flex: 1 }}><Text style={s.profileName}>{account ? account.email : 'Guest driver'}</Text><Text style={s.profileSubtitle}>{account ? 'Your private DriverMemory account' : 'Your trips currently stay on this phone'}</Text></View><View style={[s.profileBadge, account && s.profileBadgeSigned]}><Text style={[s.profileBadgeText, account && s.profileBadgeTextSigned]}>{account ? 'SIGNED IN' : 'LOCAL'}</Text></View></View>
+
+    {!recording && !account && <View style={s.guestAccountPanel}>
+      <View style={s.guestAccountGlow} />
+      <Text style={s.guestAccountEyebrow}>OPTIONAL ACCOUNT</Text><Text style={s.guestAccountTitle}>Keep your driving memory connected</Text><Text style={s.guestAccountBody}>Create an account without changing your current local-only choice. Nothing is uploaded automatically.</Text>
+      <View style={s.profileBenefits}>{[
+        ['✓', 'Keep one secure sign-in for DriverMemory'],
+        ['✓', 'Choose which reviewed trips to sync'],
+        ['✓', 'Delete your account and synced data'],
+      ].map(([icon, label]) => <View key={label} style={s.profileBenefitRow}><View style={s.profileBenefitIcon}><Text style={s.profileBenefitIconText}>{icon}</Text></View><Text style={s.profileBenefitText}>{label}</Text></View>)}</View>
+      <View style={s.localOnlyNotice}><View style={s.localOnlyIcon}><Text style={s.localOnlyIconText}>⌂</Text></View><View style={{ flex: 1 }}><Text style={s.localOnlyTitle}>Local-only remains selected</Text><Text style={s.localOnlyBody}>Creating an account will not send your existing trips.</Text></View></View>
+      <Button title="Create my account" disabled={authBusy} onPress={() => openAuth('signup', 'profile')} />
+      <Pressable accessibilityRole="button" disabled={authBusy} onPress={() => openAuth('signin', 'profile')} style={s.profileSignInLink}><Text style={s.profileSignInText}>Already have an account? <Text style={s.profileSignInStrong}>Sign in</Text></Text></Pressable>
+    </View>}
+
+    {!recording && account && <View style={s.signedAccountCard}>
+      <View style={s.signedAccountTop}><View><Text style={s.eyebrow}>ACCOUNT & SYNC</Text><Text style={s.h2}>Your DriverMemory account</Text></View><View style={s.secureBadge}><Text style={s.secureBadgeText}>✓ SECURE</Text></View></View>
+      <View style={s.accountEmailRow}><View style={s.accountEmailIcon}><Text style={s.accountEmailIconText}>@</Text></View><View style={{ flex: 1 }}><Text style={s.accountEmailLabel}>SIGNED IN AS</Text><Text style={s.accountEmailValue}>{account.email}</Text></View></View>
+      <View style={s.syncPreferenceBox}><Toggle label="Allow manual sync for reviewed trips" value={shareConsent} disabled={syncing} onChange={updateSharePreference} /><Text style={s.syncPreferenceHelp}>{shareConsent ? 'Sync is available after you review a driver trip. Uploads never start automatically.' : 'Trips and driving evidence remain on this phone.'}</Text></View>
+      <Button title="Sign out" secondary disabled={authBusy || syncing} onPress={signOut} />
+    </View>}
+
     <View style={s.card}><Text style={s.h2}>App preferences</Text><Toggle label="Allow local motion and speed collection" value={consent} disabled={busy || syncing || listening} onChange={setConsent} /><Toggle label="Trip summary notifications" value={notificationsOn} onChange={setNotificationsOn} /></View>
     {latest && <View style={s.card}><Text style={s.eyebrow}>{latest.demo ? 'SYNTHETIC DEMO' : 'LATEST LOCAL TRIP'}</Text><Text style={s.h2}>Data controls</Text><Text style={s.body}>Choose a comfort preference, then export your portable profile or reviewed trip.</Text><View style={s.row}>{['gentle', 'balanced', 'responsive'].map(value => <Pressable key={value} onPress={() => setPace(value)} style={[s.chip, pace === value && s.selected]}><Text style={[s.small, pace === value && s.smallSelected]}>{value}</Text></Pressable>)}</View><Button title="Export portable profile" disabled={!canReview} onPress={() => exportValue(portableProfile(latest, { pace }), 'drivermemory-profile.json')} /><Button title="Export reviewed trip" secondary disabled={!canReview} onPress={() => exportValue(exportableTrip(latest), 'drivermemory-trip.json')} /></View>}
     {!recording && latest && <View style={s.card}><Text style={s.eyebrow}>SECURE SYNC</Text><Text style={s.h2}>Sync this reviewed trip</Text>
       <Text style={s.body}>Sends only trip timing plus each sample's speed, GPS accuracy and heading. No route coordinates, video, IMU axes or notes leave your phone.</Text>
-      {!account && <Text style={s.muted}>Sign in below to sync trips and build your server-side DriverMemory profile.</Text>}
+      {!account && <Text style={s.muted}>Create an account or sign in from the profile card above before syncing.</Text>}
       {!API_ORIGIN && <Text style={s.muted}>Sync is not configured in this build.</Text>}
-      <Toggle label="Share my synced trips with DriverMemory to build my driving profile" value={shareConsent} disabled={!account || syncing} onChange={updateSharePreference} />
       <Button title={syncing ? 'Syncing securely...' : 'Sync latest reviewed trip'} disabled={!canSync || syncing} onPress={syncLatest} />
       {latest.role !== 'driver' && <Text style={s.muted}>This trip is excluded as passenger/unconfirmed data and cannot be synced as driver behavior.</Text>}
       {syncResult && <Text style={s.muted}>Last sync: {syncResult.accepted_samples} trust-approved samples in this trip; {syncResult.total_samples} stored for your profile. Retrying the same trip is safe.</Text>}
       {serverProfile && <Text style={s.muted}>Your profile: {serverProfile.verified_samples} stored samples{serverConfidence == null ? '' : `, ${Math.round(serverConfidence * 100)}% embedding confidence`}. Descriptive only, not an insurance score.</Text>}
       <Text style={s.muted}>Review driver/passenger attribution before syncing. "Delete my account" erases every synced trip from DriverMemory servers.</Text>
     </View>}
-    {!recording && <View style={s.card}><Text style={s.eyebrow}>ACCOUNT</Text>
-      {account ? <>
-        <Text style={s.h2}>Signed in</Text><Text style={s.body}>{account.email}</Text>
-        <Button title="Sign out" secondary disabled={authBusy || syncing} onPress={signOut} />
-        <Button title={authBusy ? 'Deleting...' : 'Delete my account'} secondary disabled={authBusy || syncing} onPress={confirmDeleteAccount} />
-      </> : <>
-        <Text style={s.h2}>Your account</Text>
-        <Text style={s.muted}>Create an account to sync reviewed trips and keep a pseudonymous DriverMemory profile. You can continue recording locally without one.</Text>
-        <Button title="Create account" disabled={authBusy} onPress={() => openAuth('signup', 'profile')} />
-        <Button title="Sign in" secondary disabled={authBusy} onPress={() => openAuth('signin', 'profile')} />
-      </>}
-    </View>}
+    {!recording && account && <View style={s.dangerCard}><View style={{ flex: 1 }}><Text style={s.dangerTitle}>Delete account</Text><Text style={s.dangerBody}>Permanently remove your account, synced trips and server profile.</Text></View><Pressable accessibilityRole="button" disabled={authBusy || syncing} onPress={confirmDeleteAccount} style={s.dangerButton}><Text style={s.dangerButtonText}>{authBusy ? 'Deleting…' : 'Delete'}</Text></Pressable></View>}
     <Button title="Revoke collection and delete local data" secondary onPress={erase} />
     <Text style={s.footer}>DriverMemory provides descriptive phone-derived feedback. It does not control a vehicle or provide a validated safety or insurance rating.</Text>
   </Page>;
@@ -945,8 +954,51 @@ const s = StyleSheet.create({
   listScoreUnit: { color: '#8a95a5', fontSize: 8 },
   qualityTrack: { height: 9, borderRadius: 5, backgroundColor: '#e5ebf2', overflow: 'hidden', marginTop: 5 },
   qualityFill: { height: 9, borderRadius: 5, backgroundColor: '#0878ff' },
-  profileHero: { backgroundColor: '#fff', borderColor: '#e1e7ef', borderWidth: 1, borderRadius: 20, padding: 18, flexDirection: 'row', alignItems: 'center', gap: 14 },
+  profileHero: { backgroundColor: '#fff', borderColor: '#e1e7ef', borderWidth: 1, borderRadius: 20, padding: 18, flexDirection: 'row', alignItems: 'center', gap: 13 },
+  profileHeroSigned: { borderColor: '#cfe3ff', backgroundColor: '#f8fbff' },
   avatar: { width: 58, height: 58, borderRadius: 29, backgroundColor: '#0f2745', alignItems: 'center', justifyContent: 'center' },
+  avatarSigned: { backgroundColor: '#0878ff' },
   avatarText: { color: '#fff', fontSize: 18, fontWeight: '800' },
   profileName: { color: '#101828', fontSize: 18, fontWeight: '800' },
+  profileSubtitle: { color: '#748196', fontSize: 11, lineHeight: 16, marginTop: 3 },
+  profileBadge: { backgroundColor: '#eef2f6', borderRadius: 10, paddingHorizontal: 9, paddingVertical: 6 },
+  profileBadgeSigned: { backgroundColor: '#e3f1ff' },
+  profileBadgeText: { color: '#687587', fontSize: 8, fontWeight: '800', letterSpacing: 0.8 },
+  profileBadgeTextSigned: { color: '#0878ff' },
+
+  guestAccountPanel: { backgroundColor: '#101c2c', borderColor: '#203a5c', borderWidth: 1, borderRadius: 24, padding: 21, gap: 12, overflow: 'hidden', shadowColor: '#07101d', shadowOpacity: 0.18, shadowRadius: 17, shadowOffset: { width: 0, height: 8 }, elevation: 5 },
+  guestAccountGlow: { position: 'absolute', width: 180, height: 180, borderRadius: 90, backgroundColor: 'rgba(8,120,255,0.16)', right: -75, top: -85 },
+  guestAccountEyebrow: { color: '#72aefc', fontSize: 9, letterSpacing: 1.7, fontWeight: '800' },
+  guestAccountTitle: { color: '#fff', fontSize: 24, lineHeight: 30, fontWeight: '850', letterSpacing: -0.4 },
+  guestAccountBody: { color: '#b5c3d6', fontSize: 12, lineHeight: 19 },
+  profileBenefits: { gap: 9, marginVertical: 2 },
+  profileBenefitRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  profileBenefitIcon: { width: 23, height: 23, borderRadius: 8, backgroundColor: '#183757', alignItems: 'center', justifyContent: 'center' },
+  profileBenefitIconText: { color: '#65b1ff', fontSize: 12, fontWeight: '900' },
+  profileBenefitText: { flex: 1, color: '#e5edf7', fontSize: 11, lineHeight: 16 },
+  localOnlyNotice: { backgroundColor: 'rgba(255,255,255,0.07)', borderColor: 'rgba(255,255,255,0.11)', borderWidth: 1, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  localOnlyIcon: { width: 34, height: 34, borderRadius: 11, backgroundColor: '#e9f3ff', alignItems: 'center', justifyContent: 'center' },
+  localOnlyIconText: { color: '#0878ff', fontSize: 16, fontWeight: '800' },
+  localOnlyTitle: { color: '#fff', fontSize: 11, fontWeight: '750' },
+  localOnlyBody: { color: '#aebed4', fontSize: 9, lineHeight: 14, marginTop: 2 },
+  profileSignInLink: { paddingVertical: 8, alignItems: 'center' },
+  profileSignInText: { color: '#aebed4', fontSize: 11 },
+  profileSignInStrong: { color: '#65b1ff', fontWeight: '800' },
+
+  signedAccountCard: { backgroundColor: '#fff', borderColor: '#dce6f1', borderWidth: 1, borderRadius: 21, padding: 18, gap: 13, shadowColor: '#15233d', shadowOpacity: 0.05, shadowRadius: 12, shadowOffset: { width: 0, height: 5 }, elevation: 2 },
+  signedAccountTop: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 },
+  secureBadge: { backgroundColor: '#e9f8f0', borderRadius: 9, paddingHorizontal: 8, paddingVertical: 6 },
+  secureBadgeText: { color: '#23875a', fontSize: 8, fontWeight: '850', letterSpacing: 0.7 },
+  accountEmailRow: { flexDirection: 'row', alignItems: 'center', gap: 11, backgroundColor: '#f6f9fc', borderRadius: 14, padding: 12 },
+  accountEmailIcon: { width: 38, height: 38, borderRadius: 12, backgroundColor: '#e5f1ff', alignItems: 'center', justifyContent: 'center' },
+  accountEmailIconText: { color: '#0878ff', fontSize: 17, fontWeight: '850' },
+  accountEmailLabel: { color: '#8b97a7', fontSize: 8, fontWeight: '750', letterSpacing: 0.8 },
+  accountEmailValue: { color: '#172033', fontSize: 13, fontWeight: '750', marginTop: 3 },
+  syncPreferenceBox: { backgroundColor: '#f8fafc', borderColor: '#e6ebf2', borderWidth: 1, borderRadius: 14, padding: 11 },
+  syncPreferenceHelp: { color: '#748196', fontSize: 10, lineHeight: 15, marginTop: 2, paddingRight: 5 },
+  dangerCard: { backgroundColor: '#fff8f7', borderColor: '#f2d3cf', borderWidth: 1, borderRadius: 17, padding: 15, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  dangerTitle: { color: '#8f261d', fontSize: 13, fontWeight: '800' },
+  dangerBody: { color: '#98615c', fontSize: 9, lineHeight: 14, marginTop: 3 },
+  dangerButton: { borderColor: '#d92d20', borderWidth: 1, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10 },
+  dangerButtonText: { color: '#b42318', fontSize: 10, fontWeight: '800' },
 });
