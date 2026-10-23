@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { AuthError, signIn, signUp, validIdToken, sendPasswordReset, deleteFirebaseUser } from '../src/auth.mjs';
+import { AuthError, signIn, signUp, updateFirebaseProfile, validIdToken, sendPasswordReset, deleteFirebaseUser } from '../src/auth.mjs';
 import { createMobileSession, deleteMobileAccount, revokeMobileConsent, DriverMemoryApiError } from '../src/api.mjs';
 
 const API_KEY = 'AIzaTestKey_abcdefghijklmnopqrstuv';
@@ -35,6 +35,21 @@ test('Firebase errors become friendly messages', async () => {
     assert.match(err.message, /already exists/);
     return true;
   });
+});
+
+test('sign up sends the driver name and profile updates preserve the session', async () => {
+  const { calls, fetchImpl } = fakeFetch([
+    [200, { idToken: ID_TOKEN, refreshToken: 'r1', expiresIn: '3600', localId: 'uid1', email: 'a@b.co', displayName: 'Ada Driver' }],
+    [200, { localId: 'uid1', email: 'a@b.co', displayName: 'Ada Lovelace Driver' }],
+  ]);
+  const created = await signUp({ apiKey: API_KEY, email: 'a@b.co', password: 'password1', displayName: '  Ada   Driver ', fetchImpl, now: 1000 });
+  assert.equal(created.displayName, 'Ada Driver');
+  assert.equal(JSON.parse(calls[0].init.body).displayName, 'Ada Driver');
+  const updated = await updateFirebaseProfile({ apiKey: API_KEY, session: created, displayName: 'Ada Lovelace Driver', fetchImpl, now: 2000 });
+  assert.equal(updated.displayName, 'Ada Lovelace Driver');
+  assert.equal(updated.refreshToken, 'r1');
+  assert.equal(updated.idToken, ID_TOKEN);
+  assert.match(calls[1].url, /accounts:update\?key=/);
 });
 
 test('input is validated before any network call', async () => {

@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {
   DriverMemoryApiError,
   fetchDriverProfile,
+  fetchAllTrips,
+  fetchTrips,
   normalizeApiOrigin,
   phoneTripSyncPayload,
   syncPhoneTrip,
@@ -25,6 +27,7 @@ function trip() {
     started_at_ms: t0,
     ended_at_ms: t0 + 1000,
     consent: { telemetry: true, version: '2026-09-09' },
+    mounting: { fixed: true, confirmation: 'driver_self_reported_before_trip' },
     samples: [
       {
         t_ms: t0,
@@ -35,6 +38,7 @@ function trip() {
         longitude: -74.0,
         accel_phone_mps2: { x: 0.1, y: 0.2, z: 0.3 },
         gyro_phone_rad_s: { x: 0.01, y: 0.02, z: 0.03 },
+        imu_window: { started_at_ms: t0, ended_at_ms: t0 + 500, accel_samples: 5, gyro_samples: 5, accel_peak_mps2: 1.2, gyro_peak_rad_s: 0.2 },
         unexpected: 'do-not-send',
       },
       {
@@ -94,16 +98,18 @@ test('driver identity and device credential formats are constrained', () => {
   }
 });
 
-test('direct sync payload is limited to the GNSS evidence required by the server', () => {
+test('direct sync payload includes motion evidence but excludes coordinates and media', () => {
   const sent = phoneTripSyncPayload(trip());
   assert.deepEqual(Object.keys(sent).sort(), [
-    'consent', 'demo', 'driving_mode', 'ended_at_ms', 'role', 'samples', 'schema', 'started_at_ms', 'trip_id',
+    'consent', 'demo', 'driving_mode', 'ended_at_ms', 'mounting', 'role', 'samples', 'schema', 'started_at_ms', 'trip_id',
   ]);
-  assert.deepEqual(Object.keys(sent.samples[0]).sort(), ['accuracy_m', 'heading_deg', 'speed_mps', 't_ms']);
+  assert.deepEqual(Object.keys(sent.samples[0]).sort(), ['accel_phone_mps2', 'accuracy_m', 'gyro_phone_rad_s', 'heading_deg', 'imu_window', 'speed_mps', 't_ms']);
   assert.equal('latitude' in sent.samples[0], false);
   assert.equal('longitude' in sent.samples[0], false);
-  assert.equal('accel_phone_mps2' in sent.samples[0], false);
-  assert.equal('gyro_phone_rad_s' in sent.samples[0], false);
+  assert.deepEqual(sent.samples[0].accel_phone_mps2, { x: 0.1, y: 0.2, z: 0.3 });
+  assert.deepEqual(sent.samples[0].gyro_phone_rad_s, { x: 0.01, y: 0.02, z: 0.03 });
+  assert.equal(sent.samples[0].imu_window.accel_samples, 5);
+  assert.equal(sent.mounting.fixed, true);
   assert.equal('unexpected' in sent.samples[0], false);
   assert.equal('clip' in sent, false);
   assert.equal('annotations' in sent, false);
@@ -142,8 +148,8 @@ test('sync posts the minimal payload and never the local clip URI or coordinates
   assert.equal('clip' in sent, false);
   assert.equal('latitude' in sent.samples[0], false);
   assert.equal('longitude' in sent.samples[0], false);
-  assert.equal('accel_phone_mps2' in sent.samples[0], false);
-  assert.equal('gyro_phone_rad_s' in sent.samples[0], false);
+  assert.equal('accel_phone_mps2' in sent.samples[0], true);
+  assert.equal('gyro_phone_rad_s' in sent.samples[0], true);
   assert.equal(request.options.body.includes('secret-road-clip'), false);
   assert.equal(result.retry_safe, true);
 });
@@ -199,6 +205,38 @@ test('profile fetch uses the same scoped credential and GET endpoint', async () 
   assert.equal(request.options.method, 'GET');
   assert.equal('body' in request.options, false);
   assert.equal(profile.verified_samples, 42);
+});
+
+test('trip history fetch uses the driver-scoped endpoint', async () => {
+  let request = null;
+  const history = await fetchTrips({
+    apiOrigin: 'https://api.example.test',
+    driverId: DRIVER_ID,
+    token: TOKEN,
+    limit: 20,
+    fetchImpl: async (url, options) => {
+      request = { url, options };
+      return response(200, { driver_id: DRIVER_ID, items: [], count: 0 });
+    },
+  });
+  assert.equal(request.url, 'https://api.example.test/v1/drivers/driver-a/trips?limit=20&offset=0');
+  assert.equal(request.options.method, 'GET');
+  assert.deepEqual(history.items, []);
+});
+
+test('complete history follows paginated trip responses', async () => {
+  const urls = [];
+  const history = await fetchAllTrips({
+    apiOrigin: 'https://api.example.test', driverId: DRIVER_ID, token: TOKEN,
+    fetchImpl: async url => {
+      urls.push(url);
+      return urls.length === 1
+        ? response(200, { items: [{ trip_id: 'one' }], next_offset: 1 })
+        : response(200, { items: [{ trip_id: 'two' }], next_offset: null });
+    },
+  });
+  assert.deepEqual(history.map(item => item.trip_id), ['one', 'two']);
+  assert.match(urls[1], /offset=1$/);
 });
 
 test('non-JSON success responses are rejected instead of trusted', async () => {

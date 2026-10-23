@@ -21,6 +21,7 @@ def _trip(*, demo: bool = False, role: str = "driver") -> dict:
         "started_at_ms": t0,
         "ended_at_ms": t0 + 2_000,
         "consent": {"telemetry": True, "version": "2026-09-09"},
+        "mounting": {"fixed": True, "confirmation": "driver_self_reported_before_trip"},
         "interruption": None,
         "samples": [
             {
@@ -153,6 +154,7 @@ def test_phone_trip_endpoint_is_storage_idempotent_on_retry(tmp_path, monkeypatc
     assert first.json()["total_samples"] == 2
     assert first.json()["retry_safe"] is True
     assert first.json()["raw_phone_axes_persisted"] is False
+    assert first.json()["trip"]["status"] == "insufficient_data"
 
     retry = client.post(
         "/v1/drivers/driver-a/phone-trip/telemetry",
@@ -162,6 +164,15 @@ def test_phone_trip_endpoint_is_storage_idempotent_on_retry(tmp_path, monkeypatc
     assert retry.status_code == 200
     assert retry.json()["normalized_samples"] == 2
     assert retry.json()["total_samples"] == 2
+
+    history = client.get("/v1/drivers/driver-a/trips", headers=headers)
+    assert history.status_code == 200
+    assert history.json()["count"] == 1
+    assert history.json()["items"][0]["trip_id"] == TRIP_ID
+
+    detail = client.get(f"/v1/drivers/driver-a/trips/{TRIP_ID}", headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["normalized_sample_count"] == 2
 
     profile = client.get("/v1/drivers/driver-a/profile", headers=headers)
     assert profile.status_code == 200
@@ -220,7 +231,7 @@ def test_phone_trip_route_requires_telemetry_write_scope(tmp_path, monkeypatch):
     assert response.json()["detail"] == "Missing scope: telemetry:write"
 
 
-def test_phone_trip_requires_driver_attribution_and_usable_gnss(tmp_path, monkeypatch):
+def test_phone_trip_preserves_unscored_trips_with_insufficient_evidence(tmp_path, monkeypatch):
     client = TestClient(_app(tmp_path, monkeypatch))
     csrf = _register_owner(client)
     _grant_ingest(client, csrf)
@@ -231,8 +242,8 @@ def test_phone_trip_requires_driver_attribution_and_usable_gnss(tmp_path, monkey
         headers=_bearer(token),
         json=_trip(role="passenger"),
     )
-    assert passenger.status_code == 422
-    assert "No eligible driver GNSS intervals" in passenger.json()["detail"]
+    assert passenger.status_code == 200
+    assert passenger.json()["trip"]["status"] == "insufficient_data"
 
     poor_gnss = _trip()
     for sample in poor_gnss["samples"]:
@@ -242,5 +253,5 @@ def test_phone_trip_requires_driver_attribution_and_usable_gnss(tmp_path, monkey
         headers=_bearer(token),
         json=poor_gnss,
     )
-    assert unusable.status_code == 422
-    assert "No eligible driver GNSS intervals" in unusable.json()["detail"]
+    assert unusable.status_code == 200
+    assert unusable.json()["trip"]["status"] == "insufficient_data"

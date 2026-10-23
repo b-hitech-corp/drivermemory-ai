@@ -24,15 +24,18 @@ its preview/validation logic with the native app.
 | Preview | Descriptive GNSS-derived metrics and visible coverage/data gaps; no fabricated learned embedding or risk score. |
 | Portability | Versioned aggregate profile and driver-selected comfort preference in JSON. No connected OEM or vehicle commands. |
 | Insurance | Explicit local aggregate preview and a hypothetical 10% calculator. No partner, quote, data sale, or transmission. |
-| Backend bridge | Explicit operator import through existing consent/trust/audit ingestion; deterministic event IDs. |
-| Deletion | Stop/revoke and erase local managed files. External exports and backend copies need separate deletion. |
+| Backend bridge | Signed-in trips enter a durable offline queue and sync automatically through the authenticated API. PostgreSQL is the user-history source; S3 holds the sanitized telemetry archive. |
+| Deletion | Local offline data can be erased independently. Account deletion removes the account and server-side trip history through the API. |
 
 ## Measurement design
 
 DeviceMotion acceleration is in m/s^2 in phone axes; Gyroscope uses rad/s.
-Sensors are subscribed at approximately 10 Hz, but this first pilot retains
-only the latest fresh IMU observation attached to each location callback
-(roughly 1 Hz, platform-dependent). It is not a high-frequency raw IMU logger.
+Sensors are subscribed at approximately 10 Hz. The app retains the latest fresh
+vectors plus a bounded per-GPS-window summary containing sensor counts and peak
+magnitudes. It does not retain a high-frequency raw IMU stream. A driver must
+confirm before capture that the phone is fixed in its support and will not be
+handled during the trip. This confirmation is self-reported, not hardware
+attestation.
 The schema never calls phone movement an accelerator-pedal measurement.
 
 Speed differences estimate path-longitudinal acceleration. Speed multiplied
@@ -49,22 +52,29 @@ which lane a traffic light governs. Roles/modes here are self-reported; exports
 are unsigned and can be edited. Demo labeling is a safeguard, not tamper-proof
 attestation. Pedals, headway, true vehicle-frame acceleration, legal speed
 limits, road/weather context, and driver identity are not observed reliably.
+Even on a fixed support, phone axes require mount-orientation calibration before
+they can be treated as vehicle longitudinal/lateral axes. The pilot therefore
+uses GPS speed/course as the scoring reference and displays IMU peaks as separate
+supporting evidence until physical-device calibration is completed.
 Camera/sensor alignment uses the device clock around recordAsync; exact first
 frame alignment and monotonic clock calibration are not implemented.
 
 ## Privacy and insurance product rules
 
 The app requests permissions just in time. No route coordinates, microphone,
-advertising identifiers, advertising SDKs, cloud credentials, insurer API,
-or automatic data upload is included. The companion processes imported data
-in memory and renders imported strings as text, not HTML.
+advertising identifiers, advertising SDKs, cloud credentials, or insurer API
+is included. A signed-in user's completed trips sync automatically when the
+network is available. The upload contains trip timing, speed, heading, GPS
+accuracy and bounded accelerometer/gyroscope summaries. The companion processes
+imported data in memory and renders imported strings as text, not HTML.
 
-Native cache files are app-private but **not encrypted by this application**.
-The latest completed trip and its clip replace prior managed files. Stale files
-are cleaned on launch after 24 hours; this is lazy cleanup, not a guarantee that
-a closed application deletes data exactly at expiry. Foreground process loss
-can lose an unfinished trip. These limits make this a supervised/test-data
-pilot, not a production store for sensitive driving history.
+Native queue files are app-private but **not encrypted by this application**.
+Multiple completed trips survive restarts with pending, uploading, uploaded or
+failed status. Uploaded raw local files are retained briefly for recovery and
+then removed after seven days; PostgreSQL remains the user-history source and
+the sanitized telemetry archive is stored in S3. Foreground process loss can
+still lose an unfinished trip. These limits make this a supervised/test-data
+pilot, not a validated production driving recorder.
 
 A future insurance integration must name the recipient and permitted purposes,
 show exact fields and retention, separate quote eligibility from ongoing
@@ -83,11 +93,11 @@ user-entered assumption, never a promised or currently available discount.
    interruption, revocation during capture/export, storage limits, and deletion.
    Test only while parked or with a separate observer on an authorized closed
    course. Driver phone interaction during road testing is not acceptable.
-2. Lock dependencies and complete native bundle/build checks. Add encrypted
-   storage, atomic crash recovery, multi-trip history, account-to-driver binding,
-   driver-scoped short-lived credentials, secure sync/retry/idempotency, server
-   deletion, and end-to-end authentication/tenant-isolation tests. Do not ship
-   a tenant-admin key in the mobile app.
+2. Lock dependencies and complete native bundle/build checks. Validate the
+   implemented atomic multi-trip queue, account-to-driver binding, short-lived
+   credentials, retry/idempotency and server deletion on physical devices and
+   in the deployed PostgreSQL environment. Add encryption for sensitive local
+   trip files. Do not ship a tenant-admin key in the mobile app.
 3. Calibrate sensors and quantify error against authorized reference telemetry.
    Add OS-native activity recognition/background handling only after battery,
    privacy, reliability, and platform-policy testing. The current app does not
@@ -104,11 +114,11 @@ user-entered assumption, never a promised or currently available discount.
 ## Primary technical references
 
 - Expo SDK compatibility: https://docs.expo.dev/versions/latest/
-- SDK 55 dependency manifest: https://github.com/expo/expo/blob/sdk-55/packages/expo/bundledNativeModules.json
-- DeviceMotion axes and units: https://docs.expo.dev/versions/v55.0.0/sdk/devicemotion/
-- Gyroscope: https://docs.expo.dev/versions/v55.0.0/sdk/gyroscope/
-- Camera and local recording: https://docs.expo.dev/versions/v55.0.0/sdk/camera/
-- Location and foreground/background limitations: https://docs.expo.dev/versions/v55.0.0/sdk/location/
+- SDK 57 dependency manifest: https://github.com/expo/expo/blob/sdk-57/packages/expo/bundledNativeModules.json
+- DeviceMotion axes and units: https://docs.expo.dev/versions/v57.0.0/sdk/devicemotion/
+- Gyroscope: https://docs.expo.dev/versions/v57.0.0/sdk/gyroscope/
+- Camera and local recording: https://docs.expo.dev/versions/v57.0.0/sdk/camera/
+- Location and foreground/background limitations: https://docs.expo.dev/versions/v57.0.0/sdk/location/
 - Apple activity classification: https://developer.apple.com/documentation/coremotion/cmmotionactivity
 
 These references describe platform interfaces, not evidence that this pilot's

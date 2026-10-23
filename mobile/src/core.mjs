@@ -1,4 +1,4 @@
-/** DriverMemory phone pilot. No network access, vehicle commands, or risk scoring. */
+/** DriverMemory phone pilot. No network access, vehicle commands, or validated risk scoring. */
 export const SCHEMA = 'drivermemory.phone-trip/1';
 export const CONSENT_VERSION = '2026-09-09';
 export const MAX_SAMPLES = 10000;
@@ -19,6 +19,7 @@ export function validateTrip(t) {
   if (!t.consent || t.consent.telemetry !== true || t.consent.version !== CONSENT_VERSION) throw new Error('An explicit, supported telemetry consent receipt is required.');
   if (!Array.isArray(t.samples) || t.samples.length > MAX_SAMPLES) throw new Error('Trip sample limit exceeded.');
   if (!finite(t.started_at_ms) || !finite(t.ended_at_ms) || t.started_at_ms < 0 || t.ended_at_ms < t.started_at_ms || t.ended_at_ms - t.started_at_ms > 14400000) throw new Error('Invalid trip time range (maximum four hours).');
+  if (t.mounting != null && (t.mounting.fixed !== true || t.mounting.confirmation !== 'driver_self_reported_before_trip')) throw new Error('Invalid phone mounting confirmation.');
   let last = -1;
   for (const s of t.samples) {
     if (!s || !finite(s.t_ms) || s.t_ms <= last || s.t_ms < t.started_at_ms || s.t_ms > t.ended_at_ms) throw new Error('Samples must have unique, ordered timestamps within the trip.');
@@ -29,14 +30,23 @@ export function validateTrip(t) {
     for (const [key, max] of [['accel_phone_mps2', 200], ['gyro_phone_rad_s', 100]]) {
       if (s[key] != null && !['x', 'y', 'z'].every(axis => finite(s[key][axis]) && Math.abs(s[key][axis]) <= max)) throw new Error(`Invalid ${key}.`);
     }
+    if (s.imu_window != null) {
+      const w = s.imu_window;
+      if (!finite(w.started_at_ms) || !finite(w.ended_at_ms) || w.started_at_ms < 0 || w.ended_at_ms < w.started_at_ms
+        || !Number.isInteger(w.accel_samples) || w.accel_samples < 0 || w.accel_samples > 1000
+        || !Number.isInteger(w.gyro_samples) || w.gyro_samples < 0 || w.gyro_samples > 1000
+        || !finite(w.accel_peak_mps2) || w.accel_peak_mps2 < 0 || w.accel_peak_mps2 > 200
+        || !finite(w.gyro_peak_rad_s) || w.gyro_peak_rad_s < 0 || w.gyro_peak_rad_s > 100) throw new Error('Invalid IMU summary window.');
+    }
   }
   return t;
 }
 
-export function newTrip(id, time, mode = 'human') {
+export function newTrip(id, time, mode = 'human', fixedMount = false) {
   if (!uuid.test(id) || !finite(time) || time < 0 || !modes.includes(mode)) throw new Error('Invalid new-trip arguments.');
   return { schema: SCHEMA, trip_id: id, demo: false, role: 'driver', driving_mode: mode,
     started_at_ms: time, ended_at_ms: time, consent: { telemetry: true, version: CONSENT_VERSION },
+    mounting: fixedMount ? { fixed: true, confirmation: 'driver_self_reported_before_trip' } : null,
     samples: [], annotations: [], interruption: null };
 }
 
@@ -79,7 +89,8 @@ export function intervals(t) {
       const estimate = ((a.speed_mps + b.speed_mps) / 2) * turn * Math.PI / 180 / dt;
       if (Math.abs(turn / dt) <= 35 && Math.abs(estimate) <= 12) lateral = estimate;
     }
-    out.push({ t_ms: b.t_ms, speed_mps: b.speed_mps, longitudinal, lateral, dt });
+    out.push({ t_ms: b.t_ms, speed_mps: b.speed_mps, longitudinal, lateral, dt,
+      accuracy_m: Math.max(a.accuracy_m, b.accuracy_m) });
   }
   return out;
 }
@@ -97,6 +108,66 @@ export function summarize(t) {
     data_gaps: ['No pedal/brake-pressure measurement', 'No verified driver identity or automation state',
       'No verified road/weather or traffic-light context', 'No vehicle-frame IMU calibration',
       'No insurer-approved risk model', 'No OEM control integration'] };
+}
+
+/** Provisional trip feedback from high-quality GNSS intervals, not an insurance or safety score. */
+export function drivingInsights(t) {
+  const summary = summarize(t);
+  const rows = intervals(t).filter(row => row.accuracy_m <= 10);
+  const samplesByTime = new Map(t.samples.map(sample => [sample.t_ms, sample]));
+  const vectorMagnitude = vector => vector ? Math.hypot(vector.x, vector.y, vector.z) : null;
+  const durationMinutes = summary.duration_seconds / 60;
+  const coverage = t.samples.length > 1 ? rows.length / (t.samples.length - 1) : 0;
+  const gaps = [];
+  if (t.role !== 'driver' || t.driving_mode !== 'human') gaps.push('Only confirmed human driving can be scored.');
+  if (rows.length < 60) gaps.push('At least 60 reliable GPS intervals are needed.');
+  if (coverage < 0.6) gaps.push('Reliable GPS coverage is below 60%.');
+  if (summary.duration_seconds < 60) gaps.push('The trip is shorter than one minute.');
+
+  const events = [];
+  const lastByType = new Map();
+  for (const row of rows) {
+    const candidates = [
+      ['hard_braking', -row.longitudinal, 3],
+      ['rapid_acceleration', row.longitudinal, 3],
+      ['sharp_corner', row.lateral == null ? -Infinity : Math.abs(row.lateral), 3],
+    ];
+    for (const [type, magnitude, threshold] of candidates) {
+      if (magnitude < threshold || row.t_ms - (lastByType.get(type) ?? -Infinity) < 6000) continue;
+      lastByType.set(type, row.t_ms);
+      const sample = samplesByTime.get(row.t_ms);
+      const phoneAccel = sample?.imu_window?.accel_peak_mps2 ?? vectorMagnitude(sample?.accel_phone_mps2);
+      const phoneGyro = sample?.imu_window?.gyro_peak_rad_s ?? vectorMagnitude(sample?.gyro_phone_rad_s);
+      events.push({ type, t_ms: row.t_ms, estimated_mps2: Number(magnitude.toFixed(2)),
+        evidence: 'phone_gnss_estimate', confidence: 'provisional',
+        phone_accel_mps2: phoneAccel == null ? null : Number(phoneAccel.toFixed(2)),
+        phone_gyro_rad_s: phoneGyro == null ? null : Number(phoneGyro.toFixed(3)) });
+    }
+  }
+
+  const p90 = values => percentile(values, 0.9);
+  const component = (values, reference) => {
+    const value = p90(values);
+    return value == null ? null : Math.round(Math.max(0, Math.min(100, 100 - Math.max(0, value - reference) * 20)));
+  };
+  const braking = component(rows.filter(row => row.longitudinal < 0).map(row => -row.longitudinal), 2);
+  const acceleration = component(rows.filter(row => row.longitudinal > 0).map(row => row.longitudinal), 2);
+  const corneringRows = rows.filter(row => row.lateral != null);
+  const cornering = corneringRows.length >= 20 ? component(corneringRows.map(row => Math.abs(row.lateral)), 2) : null;
+  if (cornering === null) gaps.push('Not enough reliable course data for cornering.');
+  const available = [braking, acceleration, cornering].filter(value => value != null);
+  if (t.mounting?.fixed !== true) gaps.push('A fixed phone mount was not confirmed before the trip.');
+  const eligible = t.role === 'driver' && t.driving_mode === 'human' && t.mounting?.fixed === true
+    && rows.length >= 60 && coverage >= 0.6 && summary.duration_seconds >= 60
+    && available.length >= 2;
+  const eventRate = durationMinutes > 0 ? events.length / durationMinutes * 10 : 0;
+  const score = eligible ? Math.round(Math.max(0, Math.min(100,
+    available.reduce((sum, value) => sum + value, 0) / available.length - Math.min(25, eventRate * 3)))) : null;
+  return { score, label: 'Provisional driving smoothness', components: { braking, acceleration, cornering },
+    events, reliable_intervals: rows.length, reliable_coverage: Number(coverage.toFixed(3)),
+    motion_samples: t.samples.reduce((total, sample) => total + (sample.imu_window?.accel_samples ?? (sample.accel_phone_mps2 ? 1 : 0)), 0),
+    gyro_samples: t.samples.reduce((total, sample) => total + (sample.imu_window?.gyro_samples ?? (sample.gyro_phone_rad_s ? 1 : 0)), 0),
+    data_gaps: gaps, methodology: 'Phone GPS speed/course estimates; p90 thresholds and event penalties are pilot heuristics, not validated safety or insurance measures.' };
 }
 
 export function portableProfile(t, preferences = {}) {
@@ -140,16 +211,20 @@ export function exportableTrip(t) {
   validateTrip(t);
   return { schema: t.schema, trip_id: t.trip_id, demo: t.demo, role: t.role, driving_mode: t.driving_mode,
     started_at_ms: t.started_at_ms, ended_at_ms: t.ended_at_ms, consent: { telemetry: true, version: CONSENT_VERSION },
+    mounting: t.mounting ? { fixed: true, confirmation: 'driver_self_reported_before_trip' } : null,
     interruption: t.interruption || null, samples: t.samples.map(s => ({ t_ms: s.t_ms, speed_mps: s.speed_mps ?? null,
       accuracy_m: s.accuracy_m ?? null, heading_deg: s.heading_deg ?? null,
       accel_phone_mps2: s.accel_phone_mps2 ? { x: s.accel_phone_mps2.x, y: s.accel_phone_mps2.y, z: s.accel_phone_mps2.z } : null,
-      gyro_phone_rad_s: s.gyro_phone_rad_s ? { x: s.gyro_phone_rad_s.x, y: s.gyro_phone_rad_s.y, z: s.gyro_phone_rad_s.z } : null })),
+      gyro_phone_rad_s: s.gyro_phone_rad_s ? { x: s.gyro_phone_rad_s.x, y: s.gyro_phone_rad_s.y, z: s.gyro_phone_rad_s.z } : null,
+      imu_window: s.imu_window ? { started_at_ms: s.imu_window.started_at_ms, ended_at_ms: s.imu_window.ended_at_ms,
+        accel_samples: s.imu_window.accel_samples, gyro_samples: s.imu_window.gyro_samples,
+        accel_peak_mps2: s.imu_window.accel_peak_mps2, gyro_peak_rad_s: s.imu_window.gyro_peak_rad_s } : null })),
     annotations: (t.annotations || []).map(a => ({ offset_seconds: a.offset_seconds, signal_color: a.signal_color, source: 'manual_review', lane_relevance: 'unverified', driving_decision: 'unassessed' })),
     clip: t.clip ? { started_at_ms: t.clip.started_at_ms, ended_at_ms: t.clip.ended_at_ms, sync: 'approximate_device_clock', video_included: false } : null };
 }
 
 export function demoTrip() {
-  const t0 = Date.UTC(2026, 8, 9, 12), t = newTrip('b8bb580b-18a3-4328-a3dc-772012e07140', t0);
+  const t0 = Date.UTC(2026, 8, 9, 12), t = newTrip('b8bb580b-18a3-4328-a3dc-772012e07140', t0, 'human', true);
   t.demo = true;
   t.samples = Array.from({ length: 180 }, (_, i) => ({ t_ms: t0 + i * 1000,
     speed_mps: Math.max(0, 11 + 3 * Math.sin(i / 12)), accuracy_m: 5, heading_deg: (90 + i * 0.3) % 360,

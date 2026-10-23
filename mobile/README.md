@@ -29,78 +29,120 @@ deploy it for you.
 ## Run the phone app
 
 Requires Node 22.13+, npm access, and a physical iPhone or Android phone.
-The dependency set follows Expo SDK 55's published compatibility manifest.
+The dependency set follows Expo SDK 57's published compatibility manifest.
 
 ```bash
 cd mobile
-npm install
+npm ci
 npx expo install --check
 npx expo start
 ```
+
+For an interface review without a car, tap **Load interface demo**. The app
+loads a clearly labeled synthetic trip so the score, metrics, and event timeline
+can be reviewed in Expo Go. Demo trips stay local and cannot be synced to the
+DriverMemory API.
 
 Use an SDK-compatible Expo Go client, or build a native app with
 `npm run ios` / `npm run android` and the corresponding native toolchain.
 An internal build profile is provided in `eas.json`; Apple/Expo credentials,
 signing, provisioning, and any build charges are your responsibility.
-Generate and review `package-lock.json` on the first successful installation,
-then commit it before establishing a reproducible release pipeline.
+The repository includes `package-lock.json` for reproducible installation.
+Re-run `npm ci`, `npx expo install --check`, the tests, and both bundle exports
+whenever the dependency manifest or lock changes.
 
-While parked, enable local collection and detection. Wait for eight seconds
-of reliable stationary speed readings, select human/assist/ADS/unknown, and
-confirm that you are the driver. Motion alone only suggests a possible trip.
+## Driving snapshot and trip history
+
+The mobile dashboard now displays a provisional 0–100 **driving smoothness**
+score for the latest confirmed human-driven trip. It is calculated locally from
+reliable GPS speed and course intervals and requires a self-reported fixed phone
+mount. The display stays blank until there
+are at least 60 reliable intervals, at least 60% reliable coverage, and a trip
+lasting at least one minute. Braking, acceleration, and cornering components
+use 90th-percentile motion estimates. Possible hard braking, rapid acceleration,
+and sharp corner events use a 3 m/s² pilot threshold and are separated by six
+seconds per type. The overall score averages available components and applies
+a bounded event-rate penalty. These constants are uncalibrated pilot heuristics,
+not a validated safety, insurance, or driver-ranking model.
+
+The dashboard and event timeline use the durable trip history returned by the
+API together with any trips still waiting in the phone's offline queue. The
+synthetic interface demo is kept separate and never replaces real history.
+There is no route map, peer percentile, automatic camera event recognition, or
+validated coaching model. Phone gyroscope and accelerometer readings
+are sampled at about 10 Hz and summarized between GPS fixes with counts and peak
+magnitudes. They help suggest a possible trip, appear as separately labeled
+phone-sensor evidence beside possible events, and are included in the sanitized
+trip upload for future calibration and model work. They are not treated as
+calibrated vehicle-frame braking or cornering measurements.
+
+While parked, secure the phone in a rigid support, confirm it will not be
+handled during the trip, then enable local collection and detection. Wait for
+eight seconds of reliable stationary speed readings, select
+human/assist/ADS/unknown, and confirm that you are the driver. Motion alone only
+suggests a possible trip.
 Enable the optional road camera before starting. It records one silent clip,
 up to 30 seconds or 20 MB, not continuous dashcam footage. Stop when safe;
 backgrounding the app stops capture. Review and manually tag a light only
-while parked. Export or explicitly sync your latest trip before replacing it
-with a new one.
+while parked. A completed trip is placed in the durable local queue. Signed-in
+users sync automatically; offline trips retry when the app reconnects.
+Successfully synced raw trip files are removed from the local cache after seven
+days; the durable history remains available from PostgreSQL through the API.
 
 ## Direct driver-scoped API sync
 
-The app never contains a tenant-wide API key and never uploads automatically.
-After a trip is complete and reviewed while parked, the driver can explicitly
-sync the latest trip to:
+The app never contains a tenant-wide API key. Users authenticate with Firebase;
+the API exchanges the Firebase token for a short-lived, driver-scoped
+credential. Completed trips then sync automatically to:
 
 ```text
 POST /v1/drivers/{driver_id}/phone-trip/telemetry
 ```
 
-The setup card accepts three in-memory values:
-
-- the HTTPS DriverMemory API origin;
-- the external driver ID;
-- a short-lived `dm_driver_...` credential issued by the tenant API.
-
-The credential is not written to app storage and is cleared when the app
+The short-lived credential remains in memory and is cleared when the app
 backgrounds or exits. HTTP origins, URL credentials, URL paths/queries, invalid
 driver IDs, and tenant-wide `dm_live_...` keys are rejected by the mobile
-client. A 401 clears the credential and requires pairing again.
+client. A 401 refreshes the user session before the queued trip is retried.
 
-Direct sync deliberately sends less data than the general JSON export. The
-request contains only trip/schema identity, driver/automation attribution, the
-telemetry-consent receipt, trip timing, and each sample's timestamp, speed,
-accuracy, and course heading. The API sync path does **not** send phone IMU axes,
-route coordinates, clip metadata or URIs, manual annotations, interruption
-notes, or unexpected fields.
+The request contains trip/schema identity, mounting confirmation,
+driver/automation attribution, the telemetry-consent receipt, trip timing, and
+each sample's timestamp, speed, accuracy, course heading, phone accelerometer,
+gyroscope and bounded IMU summary. The API sync path does **not** send route
+coordinates, clip metadata or URIs, manual annotations, interruption notes, or
+unexpected fields.
 
 The server independently validates the phone trip, rejects synthetic/demo
 uploads, derives canonical GNSS motion evidence, and requires an active
-server-side `telemetry_ingest` consent. Raw phone IMU axes are never required
-for direct API sync and are not treated as vehicle-frame evidence.
+server-side `telemetry_ingest` consent. Phone axes are retained as supporting
+evidence in the raw archive and are not treated as calibrated vehicle-frame
+evidence. PostgreSQL stores the durable trip summary, score version and event
+timeline used by the history endpoints.
 
-Set a non-secret default API origin at build time if useful:
+For local Expo Go development, copy the public configuration and restart Metro:
 
 ```bash
-EXPO_PUBLIC_DRIVERMEMORY_API_URL=https://your-api.example npx expo start
+cp .env.example .env
+npx expo start --clear
 ```
+
+PowerShell equivalent:
+
+```powershell
+Copy-Item .env.example .env
+npx.cmd expo start --clear
+```
+
+EAS preview and production builds receive the same public values from
+`eas.json` or the matching EAS environment.
 
 Do not put a credential in an `EXPO_PUBLIC_...` variable. Expo public variables
 are part of the client bundle.
 
-The current pilot intentionally does **not** persist the short-lived credential
-until encrypted native credential storage is added and release-validated.
-Likewise, deleting local data does not yet delete previously synced server
-telemetry. Review driver/passenger attribution before syncing; server-side
-deletion is still a production release gate.
+The short-lived API credential stays in memory and is recreated from the
+Firebase session stored in the OS keychain/keystore. Deleting offline files from
+the phone leaves the account history intact. **Delete my account** calls the
+authenticated server endpoint, deletes the account's PostgreSQL trip history
+and schedules deletion of that driver's S3 telemetry prefix.
 
 ## Operator-controlled import remains available
 

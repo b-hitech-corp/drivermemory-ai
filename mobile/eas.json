@@ -1,6 +1,6 @@
 {
   "cli": {
-    "version": "23.2.0",
+    "version": "25.2.0",
     "appVersionSource": "remote"
   },
   "build": {
@@ -14,7 +14,8 @@
         "simulator": false
       },
       "env": {
-        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyCx0Ln2rqXcCgH6Awq90gIjdHekbbj3rjk"
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyCx0Ln2rqXcCgH6Awq90gIjdHekbbj3rjk",
+        "EXPO_PUBLIC_DRIVERMEMORY_API_URL": "https://api.drivermemory.com"
       }
     },
     "production": {
@@ -23,12 +24,16 @@
         "buildType": "app-bundle"
       },
       "env": {
-        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyCx0Ln2rqXcCgH6Awq90gIjdHekbbj3rjk"
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyCx0Ln2rqXcCgH6Awq90gIjdHekbbj3rjk",
+        "EXPO_PUBLIC_DRIVERMEMORY_API_URL": "https://api.drivermemory.com"
       }
     }
   },
   "submit": {
     "production": {
+      "ios": {
+        "ascAppId": "6825543360"
+      },
       "android": {
         "track": "internal",
         "releaseStatus": "completed"

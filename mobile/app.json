@@ -2,24 +2,89 @@
   "expo": {
     "name": "DriverMemory AI",
     "slug": "drivermemory-ai",
-    "version": "0.1.0",
+    "version": "1.0.0",
+    "icon": "./assets/icon.png",
     "orientation": "portrait",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "light",
+    "scheme": "drivermemory",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#F8FBFF"
+    },
     "ios": {
       "bundleIdentifier": "com.drivermemory.pilot",
       "supportsTablet": false,
-      "infoPlist": { "UIFileSharingEnabled": false, "LSSupportsOpeningDocumentsInPlace": false }
+      "infoPlist": {
+        "UIFileSharingEnabled": false,
+        "LSSupportsOpeningDocumentsInPlace": false,
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "com.drivermemory.pilot",
       "allowBackup": false,
-      "blockedPermissions": ["android.permission.RECORD_AUDIO", "android.permission.ACCESS_BACKGROUND_LOCATION"]
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "monochromeImage": "./assets/monochrome-icon.png",
+        "backgroundColor": "#08192E"
+      },
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.ACCESS_BACKGROUND_LOCATION"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.CAMERA"
+      ]
     },
     "plugins": [
-      ["expo-sensors", { "motionPermission": "DriverMemory uses phone motion to suggest possible trips only while you enable detection." }],
-      ["expo-location", { "locationWhenInUsePermission": "DriverMemory uses speed and heading for your optional driving profile. This pilot does not save route coordinates.", "isIosBackgroundLocationEnabled": false, "isAndroidBackgroundLocationEnabled": false, "isAndroidForegroundServiceEnabled": false }],
-      ["expo-camera", { "cameraPermission": "Optional: capture one silent road-facing clip for your own parked review.", "microphonePermission": false, "recordAudioAndroid": false, "barcodeScannerEnabled": false }],
-      ["expo-video", { "supportsBackgroundPlayback": false, "supportsPictureInPicture": false }]
-    ]
+      [
+        "expo-sensors",
+        {
+          "motionPermission": "DriverMemory uses phone motion to suggest possible trips only while you enable detection."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "DriverMemory uses speed and heading for your optional driving profile. This version does not save route coordinates.",
+          "isIosBackgroundLocationEnabled": false,
+          "isAndroidBackgroundLocationEnabled": false,
+          "isAndroidForegroundServiceEnabled": false
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Optional: capture one silent road-facing clip for your own parked review.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "DriverMemory lets you choose an optional profile photo.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-video",
+        {
+          "supportsBackgroundPlayback": false,
+          "supportsPictureInPicture": false
+        }
+      ],
+      "expo-sharing"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "f7fc9830-c9b8-4f5e-8fd9-17cf6b97bfb4"
+      }
+    },
+    "owner": "essorongs-team"
   }
 }

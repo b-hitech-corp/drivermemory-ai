@@ -13,6 +13,22 @@ export async function captureSession(adapters, options) {
   const { onFix, onMotion, onWarning = () => {}, signal } = options;
   const subscriptions = new Set();
   let stopped = false, acceleration = null, gyro = null, accelAt = 0, gyroAt = 0;
+  let windowStartedAt = 0, accelSamples = 0, gyroSamples = 0, accelPeak = 0, gyroPeak = 0;
+  const observe = (kind, value, time) => {
+    if (!value) return;
+    windowStartedAt ||= time;
+    const peak = magnitude(value);
+    if (kind === 'accel') { accelSamples += 1; accelPeak = Math.max(accelPeak, peak); }
+    else { gyroSamples += 1; gyroPeak = Math.max(gyroPeak, peak); }
+  };
+  const takeWindow = time => {
+    if (!accelSamples && !gyroSamples) return null;
+    const result = { started_at_ms: windowStartedAt, ended_at_ms: time,
+      accel_samples: accelSamples, gyro_samples: gyroSamples,
+      accel_peak_mps2: Number(accelPeak.toFixed(4)), gyro_peak_rad_s: Number(gyroPeak.toFixed(4)) };
+    windowStartedAt = 0; accelSamples = 0; gyroSamples = 0; accelPeak = 0; gyroPeak = 0;
+    return result;
+  };
   const stop = () => {
     if (stopped) return;
     stopped = true;
@@ -49,7 +65,8 @@ export async function captureSession(adapters, options) {
         keep(DeviceMotion.addListener(event => {
           if (stopped) return;
           acceleration = vector(event.acceleration); accelAt = now();
-          onMotion(accelAt, magnitude(acceleration), magnitude(gyro));
+          observe('accel', acceleration, accelAt);
+          onMotion(accelAt, magnitude(acceleration), magnitude(gyro), 'accelerometer');
         }));
         const gyroAvailable = await Gyroscope.isAvailableAsync();
         check();
@@ -58,7 +75,8 @@ export async function captureSession(adapters, options) {
           keep(Gyroscope.addListener(event => {
             if (stopped) return;
             gyro = vector(event); gyroAt = now();
-            onMotion(gyroAt, magnitude(acceleration), magnitude(gyro));
+            observe('gyro', gyro, gyroAt);
+            onMotion(gyroAt, magnitude(acceleration), magnitude(gyro), 'gyroscope');
           }));
         } else warn('Gyroscope unavailable. Speed-based detection is still available.');
       } else warn('Motion permission denied. Speed-based detection is still available.');
@@ -71,7 +89,8 @@ export async function captureSession(adapters, options) {
         accuracy_m: Number.isFinite(c.accuracy) && c.accuracy >= 0 && c.accuracy <= 10000 ? c.accuracy : null,
         heading_deg: Number.isFinite(c.heading) && c.heading >= 0 && c.heading < 360 ? c.heading : null,
         accel_phone_mps2: time >= accelAt && time - accelAt <= 1000 ? acceleration : null,
-        gyro_phone_rad_s: time >= gyroAt && time - gyroAt <= 1000 ? gyro : null });
+        gyro_phone_rad_s: time >= gyroAt && time - gyroAt <= 1000 ? gyro : null,
+        imu_window: takeWindow(time) });
       // No coordinates, altitude, or route trace leave this adapter.
     }, error => warn(`Location update failed: ${String(error)}`)));
     check();
