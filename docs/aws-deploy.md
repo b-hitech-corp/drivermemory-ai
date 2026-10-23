@@ -139,7 +139,7 @@ the Firebase-uid → driver-ID mapping. They are retained even if the stack is d
 ## Known limits of this pilot
 
 - Single-AZ database (Multi-AZ is a one-line change, roughly doubles DB cost).
-- Trip sync is manual per trip, latest trip only; capture is foreground-only.
+- Signed-in trip sync is automatic with a durable multi-trip offline queue; capture is foreground-only.
 - Email/password only. Adding Google/Apple sign-in needs native modules; if
   Google sign-in is added on iOS, Apple requires Sign in with Apple too.
 - `/v1/auth/register` (console workspace sign-up) is publicly reachable; restrict it

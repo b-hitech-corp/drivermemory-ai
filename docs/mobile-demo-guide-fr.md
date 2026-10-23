@@ -85,8 +85,10 @@ trajet conducteur n'est sauvegardé. La sauvegarde commence seulement après
 - clip routier silencieux de 30 secondes maximum, uniquement si la caméra est
   activée.
 
-Le pilote ne conserve pas les coordonnées de l'itinéraire. Il conserve seulement
-le dernier trajet sur le téléphone et n'envoie rien automatiquement.
+Le pilote ne conserve pas les coordonnées de l'itinéraire. Plusieurs trajets
+peuvent attendre dans la file locale hors ligne. Avec un compte connecté, les
+trajets terminés sont synchronisés automatiquement vers l'historique privé ;
+les trajets hors ligne sont renvoyés lorsque la connexion revient.
 
 ## 6. Obtenir un score visible
 
@@ -109,5 +111,5 @@ score provisoire, les composantes et les événements possibles.
 - le score actuel mesure surtout la régularité du trajet et reste expérimental ;
 - les axes du téléphone devront être calibrés par rapport au véhicule ;
 - aucune compagnie automobile ou assurance n'est connectée ;
-- la synchronisation backend reste une fonction technique interne masquée dans
-  l'interface normale.
+- les mesures du téléphone restent des estimations tant que le montage n'est
+  pas calibré ; l'historique serveur conserve la version du score utilisée.

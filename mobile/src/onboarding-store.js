@@ -1,6 +1,5 @@
-// Keeps onboarding progress and the user's sync preference on this device.
-// The preference does not upload anything by itself: a signed-in user must
-// still review a trip and explicitly press Sync.
+// Keeps onboarding progress and the legacy sync preference on this device.
+// Recording works offline; signing in enables automatic queued trip sync.
 import * as SecureStore from 'expo-secure-store';
 
 const KEY = 'drivermemory.onboarding.v1';

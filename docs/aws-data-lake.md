@@ -1,6 +1,6 @@
 # AWS data lake: user trips → S3 → training data
 
-The API stays on Railway. Every trip a user syncs is also written to S3 in AWS account
+The API stays on Railway. Every completed trip from a signed-in user is also written to S3 in AWS account
 `586928288932`. From there it is cataloged daily and turned into training features.
 
 ```text
@@ -17,9 +17,9 @@ Phone app ──sync──► API (Railway) ──► PostgreSQL (profiles, cons
                                  models/…                                   ◄── model artifacts
 ```
 
-**What lands:** only trips the user explicitly synced with telemetry consent. A trip contains
-its timing, driver/assist/ADS attribution, and each sample's time, speed, GPS accuracy and heading.
-It never contains route coordinates, video or IMU axes. Data is stored under pseudonymous driver IDs
+**What lands:** completed trips sync automatically after account consent. A trip contains
+its timing, driver/assist/ADS attribution, and each sample's time, speed, GPS accuracy, heading,
+accelerometer, gyroscope and bounded IMU summary. It never contains route coordinates or video. Data is stored under pseudonymous driver IDs
 and is KMS-encrypted.
 
 **Deletion:** "Delete my account" removes that driver's raw objects immediately. Training

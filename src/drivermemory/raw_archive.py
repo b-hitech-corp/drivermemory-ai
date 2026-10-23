@@ -3,7 +3,8 @@
 The canonical telemetry in PostgreSQL is the source of truth for profiles.
 The raw archive keeps the original sanitized upload so trips can be
 re-normalized when the phone normalizer improves. The phone sync payload
-contains no route coordinates, IMU axes, clip data or annotations.
+contains GPS speed/course quality and phone motion sensors, but no route
+coordinates, clip data or annotations.
 """
 from __future__ import annotations
 

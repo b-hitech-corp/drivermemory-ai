@@ -6,7 +6,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import * as Crypto from 'expo-crypto';
 import { MotionGate, newTrip, demoTrip, summarize, drivingInsights, portableProfile, addSignalAnnotation, exportableTrip, MAX_SAMPLES } from './src/core.mjs';
-import { createMobileSession, deleteMobileAccount, fetchDriverProfile, revokeMobileConsent, syncPhoneTrip } from './src/api.mjs';
+import { createMobileSession, deleteMobileAccount, fetchAllTrips, fetchDriverProfile, syncPhoneTrip } from './src/api.mjs';
 import { deleteFirebaseUser, sendPasswordReset, signIn, signUp, updateFirebaseProfile, validIdToken } from './src/auth.mjs';
 import { clearSession, loadSession, saveSession } from './src/session-store';
 import { loadOnboarding, saveOnboarding } from './src/onboarding-store';
@@ -19,7 +19,7 @@ const FIREBASE_API_KEY = process.env.EXPO_PUBLIC_FIREBASE_API_KEY || '';
 const APP_VERSION = appConfig?.expo?.version || null;
 import { startCapture } from './src/capture';
 import { interruptsCapture } from './src/capture-session.mjs';
-import { loadLatest, saveLatest, clearLocal, retainClip, discardClip, shareJSON } from './src/storage';
+import { saveLatest, clearLocal, listLocalTrips, markTripSyncState, pendingTrips, retainClip, discardClip, shareJSON } from './src/storage';
 
 function Button({ title, onPress, disabled = false, secondary = false }) {
   return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[s.button, secondary && s.secondary, disabled && s.disabled]}><Text style={[s.buttonText, secondary && s.secondaryText]}>{title}</Text></Pressable>;
@@ -156,6 +156,40 @@ function tripDistanceKm(value) {
   return meters / 1000;
 }
 
+function localHistorySummary(record) {
+  const trip = record.trip;
+  const summary = summarize(trip);
+  const insight = drivingInsights(trip);
+  return {
+    trip_id: trip.trip_id,
+    started_at: new Date(trip.started_at_ms).toISOString(),
+    ended_at: new Date(trip.ended_at_ms).toISOString(),
+    duration_seconds: summary.duration_seconds,
+    distance_m: Math.round(tripDistanceKm(trip) * 1000),
+    status: insight.score == null ? 'insufficient_data' : 'ready',
+    score: insight.score,
+    components: insight.components,
+    events: insight.events,
+    event_count: insight.events.length,
+    reliable_coverage: insight.reliable_coverage,
+    raw_sample_count: trip.samples.length,
+    mean_speed_kph: summary.mean_speed_kph,
+    sync_status: record.syncStatus,
+  };
+}
+
+function ServerDrivingDashboard({ summary }) {
+  if (!summary) return <DrivingDashboard />;
+  return <View style={s.dashboard}>
+    <View style={s.dashboardHeader}><View style={{ flex: 1 }}><Text style={s.dashboardEyebrow}>YOUR DRIVING MEMORY</Text><Text style={s.dashboardTitle}>Driving snapshot</Text><Text style={s.dashboardMuted}>Saved securely in your DriverMemory account.</Text></View>
+      <View style={s.scoreRing}><Text style={s.scoreValue}>{summary.score ?? '—'}</Text><Text style={s.scoreUnit}>/100</Text></View></View>
+    <Text style={s.dashboardMuted}>{summary.score == null ? 'Score pending: more reliable driving evidence is needed.' : `Server score · ${summary.score_version || 'current model'}`}</Text>
+    <View style={s.metricRow}>{[['Braking', summary.components?.braking], ['Acceleration', summary.components?.acceleration], ['Cornering', summary.components?.cornering]].map(([name, value]) =>
+      <View key={name} style={s.metricBox}><Text style={s.metricValue}>{value ?? '—'}</Text><Text style={s.metricName}>{name}</Text></View>)}</View>
+    <View style={s.metricRow}><View style={s.smallStat}><Text style={s.smallStatValue}>{Math.round(summary.duration_seconds / 60)} min</Text><Text style={s.dashboardMuted}>Trip time</Text></View><View style={s.smallStat}><Text style={s.smallStatValue}>{Math.round((summary.reliable_coverage || 0) * 100)}%</Text><Text style={s.dashboardMuted}>Reliable GPS</Text></View><View style={s.smallStat}><Text style={s.smallStatValue}>{summary.event_count || 0}</Text><Text style={s.dashboardMuted}>Possible events</Text></View></View>
+  </View>;
+}
+
 function DriverMemoryApp() {
   const [screen, setScreen] = useState('loading'), [tripTab, setTripTab] = useState('timeline'), [drawerOpen, setDrawerOpen] = useState(false);
   const [onboardingStage, setOnboardingStage] = useState('welcome'), [guestPromptVisible, setGuestPromptVisible] = useState(true);
@@ -167,6 +201,8 @@ function DriverMemoryApp() {
   const [status, setStatus] = useState('Set up while safely parked. Capture works only while the app is open.');
   const [error, setError] = useState(''), [fix, setFix] = useState(null), [gateState, setGateState] = useState({ canConfirm: false, candidate: false });
   const [count, setCount] = useState(0), [latest, setLatest] = useState(null), [mode, setMode] = useState('human');
+  const [localTripRecords, setLocalTripRecords] = useState([]), [serverTrips, setServerTrips] = useState([]);
+  const [demoPreview, setDemoPreview] = useState(null), [selectedTrip, setSelectedTrip] = useState(null);
   const [cameraOn, setCameraOn] = useState(false), [cameraReady, setCameraReady] = useState(false), [cameraPermission, requestCamera] = useCameraPermissions();
   const [pace, setPace] = useState('balanced');
   const [account, setAccount] = useState(null), [email, setEmail] = useState(''), [password, setPassword] = useState(''), [confirmPassword, setConfirmPassword] = useState(''), [authBusy, setAuthBusy] = useState(false);
@@ -177,7 +213,7 @@ function DriverMemoryApp() {
   const [syncing, setSyncing] = useState(false), [syncResult, setSyncResult] = useState(null), [serverProfile, setServerProfile] = useState(null);
   const [now, setNow] = useState(Date.now());
   const gate = useRef(new MotionGate()), stopCapture = useRef(null), trip = useRef(null), camera = useRef(null), clipPromise = useRef(null);
-  const captureAbort = useRef(null), syncAbort = useRef(null), erasing = useRef(false), deviceSession = useRef(null), accountRef = useRef(null);
+  const captureAbort = useRef(null), syncAbort = useRef(null), erasing = useRef(false), deviceSession = useRef(null), accountRef = useRef(null), syncRunning = useRef(false);
   const captureEpoch = useRef(0), privacyEpoch = useRef(0), storageQueue = useRef(Promise.resolve()), finishing = useRef(false), mounted = useRef(true);
   const persist = action => { const next = storageQueue.current.then(action); storageQueue.current = next.catch(() => {}); return next; };
   const displayError = e => { if (mounted.current) setError(typeof e === 'string' ? e : e.message); };
@@ -193,7 +229,6 @@ function DriverMemoryApp() {
               : !startReady ? 'Trip setup is still in progress.' : null;
   const moving = listening && (!fix || now - fix.t_ms > 5000 || fix.t_ms > now + 1000 || !gateState.canConfirm);
   const canReview = !erasing.current && parked && !recording && !busy && !syncing && !moving;
-  const canSync = canReview && latest?.role === 'driver' && !latest?.demo && !!account && shareConsent && !!API_ORIGIN;
 
   async function finish(reason = 'Trip complete', save = true) {
     if (finishing.current) return;
@@ -202,14 +237,18 @@ function DriverMemoryApp() {
     stopCapture.current?.(); stopCapture.current = null;
     const current = trip.current, epoch = privacyEpoch.current;
     trip.current = null;
-    if (mounted.current) { setListening(false); setRecording(false); setParked(false); setPhoneMounted(false); setBusy(true); setGateState({ canConfirm: false, candidate: false }); }
+    if (mounted.current) { setListening(false); setRecording(false); setParked(reason === 'Trip complete'); setPhoneMounted(false); setBusy(true); setGateState({ canConfirm: false, candidate: false }); }
     try {
       if (clipPromise.current) { camera.current?.stopRecording(); await clipPromise.current; }
       if (current && save && epoch === privacyEpoch.current) {
         current.ended_at_ms = Math.min(current.started_at_ms + 14400000, Math.max(Date.now(), current.samples.at(-1)?.t_ms || current.started_at_ms));
         current.interruption = reason === 'Trip complete' ? null : reason;
         await persist(async () => { if (privacyEpoch.current === epoch) await saveLatest(current); });
-        if (mounted.current && epoch === privacyEpoch.current) { setLatest(current); setSyncResult(null); setServerProfile(null); }
+        const records = await persist(listLocalTrips);
+        if (mounted.current && epoch === privacyEpoch.current) {
+          setLocalTripRecords(records); setLatest(records[0]?.trip || current); setDemoPreview(null); setSelectedTrip(null); setSyncResult(null); setServerProfile(null);
+          if (accountRef.current) setTimeout(() => { void syncPendingTrips(true); }, 0);
+        }
       }
       if (mounted.current) { setCameraOn(false); setCameraReady(false); setStatus(reason); setScreen('home'); }
     } catch (e) { displayError(e); }
@@ -219,7 +258,7 @@ function DriverMemoryApp() {
   useEffect(() => {
     mounted.current = true;
     const loadEpoch = privacyEpoch.current;
-    Promise.all([loadSession(), persist(loadLatest).catch(error => { displayError(error); return null; }), loadOnboarding(), loadLocalProfile()]).then(([saved, savedTrip, onboarding, localProfile]) => {
+    Promise.all([loadSession(), persist(listLocalTrips).catch(error => { displayError(error); return []; }), loadOnboarding(), loadLocalProfile()]).then(([saved, records, onboarding, localProfile]) => {
       if (!mounted.current || privacyEpoch.current !== loadEpoch) return;
       if (saved) {
         accountRef.current = saved; setAccount(saved);
@@ -228,7 +267,8 @@ function DriverMemoryApp() {
           ? { firstName: fallback.firstName || localProfile.firstName, lastName: fallback.lastName || localProfile.lastName, photoUri: localProfile.photoUri || saved.photoUrl || null }
           : { ...fallback, photoUri: saved.photoUrl || null });
       }
-      setLatest(savedTrip);
+      const savedTrip = records[0]?.trip || null;
+      setLocalTripRecords(records); setLatest(savedTrip);
       setGuestPromptVisible(!saved);
       let stage = onboarding.stage;
       // Existing installations predate the onboarding marker. A saved account
@@ -253,24 +293,29 @@ function DriverMemoryApp() {
       setOnboardingStage(stage);
       setShareConsent(onboarding.shareConsent);
       setScreen(stage === 'welcome' ? 'welcome' : stage === 'account' ? 'account_choice' : stage === 'setup' ? 'setup' : 'home');
+      if (saved) setTimeout(() => { void syncPendingTrips(true); }, 0);
     }).catch(error => {
       displayError(error);
       if (mounted.current) setScreen('welcome');
     });
     const timer = setInterval(() => setNow(Date.now()), 1000);
+    const retryTimer = setInterval(() => {
+      if (AppState.currentState === 'active' && accountRef.current) void syncPendingTrips(true, true);
+    }, 30_000);
     const interrupt = event => {
       if (event !== 'active') {
         syncAbort.current?.abort(); syncAbort.current = null;
         deviceSession.current = null;
         if (mounted.current) setSyncing(false);
       }
+      if (event === 'active' && accountRef.current) setTimeout(() => { void syncPendingTrips(true); }, 0);
       if (interruptsCapture(event, Boolean(stopCapture.current || trip.current))) {
         setParked(false); void finish(`App ${event}: capture stopped`);
       }
     };
     const subscription = AppState.addEventListener('change', interrupt);
     const blurSubscription = AppState.addEventListener('blur', () => interrupt('blur'));
-    return () => { mounted.current = false; captureEpoch.current++; privacyEpoch.current++; captureAbort.current?.abort(); syncAbort.current?.abort(); clearInterval(timer); subscription.remove(); blurSubscription.remove(); stopCapture.current?.(); camera.current?.stopRecording(); };
+    return () => { mounted.current = false; captureEpoch.current++; privacyEpoch.current++; captureAbort.current?.abort(); syncAbort.current?.abort(); clearInterval(timer); clearInterval(retryTimer); subscription.remove(); blurSubscription.remove(); stopCapture.current?.(); camera.current?.stopRecording(); };
   }, []);
 
   function rememberOnboarding(stage, nextScreen, nextShareConsent = shareConsent) {
@@ -278,12 +323,6 @@ function DriverMemoryApp() {
     setShareConsent(nextShareConsent);
     setScreen(nextScreen);
     void saveOnboarding({ stage, shareConsent: nextShareConsent }).catch(displayError);
-  }
-
-  function updateSharePreference(value) {
-    setShareConsent(value);
-    deviceSession.current = null;
-    void saveOnboarding({ stage: onboardingStage, shareConsent: value }).catch(displayError);
   }
 
   function openAuth(mode, returnTo = 'profile') {
@@ -356,22 +395,16 @@ function DriverMemoryApp() {
     erasing.current = true; setBusy(true);
     privacyEpoch.current++; captureAbort.current?.abort(); syncAbort.current?.abort(); syncAbort.current = null;
     deviceSession.current = null;
-    setConsent(false); setShareConsent(false); setPhoneMounted(false); setCameraOn(false); setLatest(null); setSyncing(false); setSyncResult(null); setServerProfile(null);
-    void saveOnboarding({ stage: 'complete', shareConsent: false }).catch(() => {});
-    let serverRevoked = false;
-    if (accountRef.current && API_ORIGIN) {
-      try { const idToken = await freshIdToken(); await revokeMobileConsent({ apiOrigin: API_ORIGIN, idToken }); serverRevoked = true; }
-      catch (e) { displayError(`Local data deleted, but server consent could not be revoked: ${e.message}`); }
-    }
+    setConsent(false); setPhoneMounted(false); setCameraOn(false); setLatest(null); setLocalTripRecords([]); setDemoPreview(null); setSelectedTrip(null); setSyncing(false); setSyncResult(null); setServerProfile(null);
     try {
       await finish('Consent revoked. Capture stopped.', false);
       // An earlier finish() may already be waiting for this same camera operation.
       // Do not announce deletion while a late clip can still be arriving.
       if (clipPromise.current) await clipPromise.current;
       await persist(clearLocal);
-      if (mounted.current) setStatus(serverRevoked
-        ? 'Local data deleted and server collection consent revoked. Use "Delete my account" to also erase synced trips.'
-        : 'Local trip, clip and exports deleted. Previously synced server data is not deleted by this local control.');
+      if (mounted.current) setStatus(accountRef.current
+        ? 'Offline files were removed from this phone. Synced trip history remains available in your account.'
+        : 'Local trips, clips and exports were deleted from this phone.');
     } catch (e) { displayError(e); }
     finally { erasing.current = false; if (mounted.current) setBusy(false); }
   }
@@ -388,9 +421,11 @@ function DriverMemoryApp() {
     const epoch = privacyEpoch.current;
     try {
       await persist(async () => { if (privacyEpoch.current === epoch) await saveLatest(value); });
+      const records = await persist(listLocalTrips);
       if (privacyEpoch.current === epoch) {
-        setLatest(value);
-        if (syncResult) displayError('Local attribution changed after a sync. This version does not yet delete previously synced server telemetry when attribution changes.');
+        setLocalTripRecords(records); setLatest(records[0]?.trip || value);
+        setSelectedTrip(current => current?.trip_id === value.trip_id ? { ...current, trip: value, summary: localHistorySummary({ trip: value, syncStatus: 'pending' }), syncStatus: 'pending' } : current);
+        if (accountRef.current) setTimeout(() => { void syncPendingTrips(true); }, 0);
       }
     } catch (e) { displayError(e); }
   }
@@ -399,30 +434,54 @@ function DriverMemoryApp() {
     const epoch = privacyEpoch.current;
     try { await persist(async () => { if (privacyEpoch.current === epoch) await shareJSON(value, filename); }); } catch (e) { displayError(e); }
   }
-  async function syncLatest() {
-    if (!canSync || !latest) return;
+  async function syncPendingTrips(silent = false, pendingOnly = false) {
+    if (syncRunning.current || !accountRef.current || !API_ORIGIN || erasing.current) return;
+    syncRunning.current = true;
     const controller = new AbortController(); syncAbort.current?.abort(); syncAbort.current = controller;
-    const timeout = setTimeout(() => controller.abort(), 20_000);
+    const timeout = setTimeout(() => controller.abort(), 60_000);
     setSyncing(true); setError(''); setSyncResult(null); setServerProfile(null);
     try {
+      const queued = await persist(pendingTrips);
+      if (pendingOnly && !queued.length) return;
       const device = await ensureDeviceSession(controller.signal);
-      const result = await syncPhoneTrip({ apiOrigin: API_ORIGIN, driverId: device.driverId, token: device.token, trip: latest, signal: controller.signal });
+      let uploaded = 0;
+      for (const record of queued) {
+        if (controller.signal.aborted) break;
+        await persist(() => markTripSyncState(record.trip.trip_id, 'uploading'));
+        try {
+          const result = await syncPhoneTrip({ apiOrigin: API_ORIGIN, driverId: device.driverId, token: device.token, trip: record.trip, signal: controller.signal });
+          await persist(() => markTripSyncState(record.trip.trip_id, 'uploaded', { serverTrip: result.trip }));
+          uploaded += 1;
+          if (mounted.current && syncAbort.current === controller) setSyncResult(result);
+        } catch (tripError) {
+          await persist(() => markTripSyncState(record.trip.trip_id, 'failed', { error: tripError.message }));
+          throw tripError;
+        }
+      }
+      const history = await fetchAllTrips({ apiOrigin: API_ORIGIN, driverId: device.driverId, token: device.token, signal: controller.signal });
       if (!mounted.current || syncAbort.current !== controller) return;
-      setSyncResult(result);
-      setStatus(`Trip synced to DriverMemory: ${result.total_samples} canonical samples now stored for this driver.`);
+      setServerTrips(history);
+      const refreshed = await persist(listLocalTrips);
+      setLocalTripRecords(refreshed); setLatest(refreshed[0]?.trip || null);
+      setStatus(uploaded ? `${uploaded} trip${uploaded === 1 ? '' : 's'} synced securely.` : 'Trip history is up to date.');
       try {
         const profile = await fetchDriverProfile({ apiOrigin: API_ORIGIN, driverId: device.driverId, token: device.token, signal: controller.signal });
         if (mounted.current && syncAbort.current === controller) setServerProfile(profile);
       } catch (profileError) {
-        if (profileError?.name !== 'AbortError') displayError(`Trip synced, but profile refresh failed: ${profileError.message}`);
+        if (profileError?.name !== 'AbortError' && profileError?.status !== 404) displayError(`Trip synced, but profile refresh failed: ${profileError.message}`);
       }
     } catch (e) {
       if (e?.status === 401 || e?.status === 403) deviceSession.current = null;
-      if (e?.name === 'AbortError') displayError('DriverMemory sync stopped before completion. It is safe to retry the same trip.');
-      else displayError(e);
+      const refreshed = await persist(listLocalTrips).catch(() => []);
+      if (mounted.current) setLocalTripRecords(refreshed);
+      if (!silent) {
+        if (e?.name === 'AbortError') displayError('DriverMemory sync stopped before completion. Saved trips will retry automatically.');
+        else displayError(e);
+      } else if (mounted.current) setStatus('Trips are safe on this phone and will sync automatically when the connection returns.');
     } finally {
       clearTimeout(timeout);
       if (syncAbort.current === controller) syncAbort.current = null;
+      syncRunning.current = false;
       if (mounted.current) setSyncing(false);
     }
   }
@@ -439,8 +498,8 @@ function DriverMemoryApp() {
     const cached = deviceSession.current;
     if (cached && cached.expiresAtMs - 60_000 > Date.now()) return cached;
     const idToken = await freshIdToken();
-    const session = await createMobileSession({ apiOrigin: API_ORIGIN, idToken, grantConsent: shareConsent, platform: Platform.OS, appVersion: APP_VERSION, signal });
-    if (!session.consentActive) throw new Error('Allow trip sharing before syncing.');
+    const session = await createMobileSession({ apiOrigin: API_ORIGIN, idToken, grantConsent: true, platform: Platform.OS, appVersion: APP_VERSION, signal });
+    if (!session.consentActive) throw new Error('Secure trip storage could not be enabled for this account.');
     deviceSession.current = session;
     return session;
   }
@@ -478,9 +537,11 @@ function DriverMemoryApp() {
       accountRef.current = session; deviceSession.current = null;
       if (mounted.current) {
         setAccount(session); setUserProfile(nextProfile); setPassword(''); setConfirmPassword(''); setProfilePhotoDraft(null); setGuestPromptVisible(false);
-        setStatus(profileWarning || (kind === 'signup' ? 'Account created. You are signed in.' : 'Signed in.'));
+        setShareConsent(true);
+        setStatus(profileWarning || (kind === 'signup' ? 'Account created. Your saved trips will sync automatically.' : 'Signed in. Your saved trips will sync automatically.'));
         const completingFirstRun = authReturn === 'account_choice';
-        rememberOnboarding(completingFirstRun ? 'setup' : 'complete', completingFirstRun ? 'setup' : authReturn, shareConsent);
+        rememberOnboarding(completingFirstRun ? 'setup' : 'complete', completingFirstRun ? 'setup' : authReturn, true);
+        setTimeout(() => { void syncPendingTrips(true); }, 0);
       }
     } catch (e) { displayError(e); }
     finally { if (mounted.current) setAuthBusy(false); }
@@ -492,7 +553,7 @@ function DriverMemoryApp() {
   async function signOut() {
     syncAbort.current?.abort(); syncAbort.current = null; deviceSession.current = null; accountRef.current = null;
     await clearSession().catch(() => {});
-    setAccount(null); setUserProfile({ firstName: '', lastName: '', photoUri: null }); setShareConsent(false); setGuestPromptVisible(true); setSyncResult(null); setServerProfile(null); setStatus('Signed out.');
+    setAccount(null); setUserProfile({ firstName: '', lastName: '', photoUri: null }); setShareConsent(false); setServerTrips([]); setGuestPromptVisible(true); setSyncResult(null); setServerProfile(null); setStatus('Signed out. Unsynced trips remain safely queued on this phone.');
     void saveOnboarding({ stage: 'complete', shareConsent: false }).catch(() => {});
   }
   async function deleteAccount() {
@@ -555,24 +616,57 @@ function DriverMemoryApp() {
   }
   function showDemo() {
     if (busy || syncing || recording || listening || erasing.current) return;
-    setLatest(demoTrip()); setParked(true); setPhoneMounted(false); setSyncResult(null); setServerProfile(null); setError('');
-    setStatus('Synthetic demo loaded locally. No sensor data was collected and this trip cannot be synced.');
+    setDemoPreview(demoTrip()); setSelectedTrip(null); setParked(true); setPhoneMounted(false); setSyncResult(null); setServerProfile(null); setError('');
+    setStatus('Synthetic demo preview opened. Your real trip history is unchanged.');
     setScreen('home');
   }
-  const stats = latest ? summarize(latest) : null;
-  const insights = latest ? drivingInsights(latest) : null;
+  const localIds = new Set(localTripRecords.map(record => record.trip.trip_id));
+  const historyItems = [
+    ...localTripRecords.map(record => ({
+      trip_id: record.trip.trip_id,
+      trip: record.trip,
+      summary: record.serverTrip || localHistorySummary(record),
+      syncStatus: record.syncStatus,
+      lastSyncError: record.lastSyncError,
+    })),
+    ...serverTrips.filter(item => !localIds.has(item.trip_id)).map(summary => ({ trip_id: summary.trip_id, trip: null, summary, syncStatus: 'uploaded', lastSyncError: null })),
+  ].sort((a, b) => Date.parse(b.summary.started_at) - Date.parse(a.summary.started_at));
+  const latestHistoryItem = historyItems[0] || null;
+  const visibleTrip = demoPreview || latestHistoryItem?.trip || null;
+  const visibleServerSummary = demoPreview || visibleTrip ? null : latestHistoryItem?.summary || null;
+  const stats = visibleTrip ? summarize(visibleTrip) : null;
+  const insights = visibleTrip ? drivingInsights(visibleTrip) : null;
   const serverConfidence = serverProfile?.behavioral_embedding?.confidence;
 
-  const distanceKm = tripDistanceKm(latest);
+  const distanceKm = tripDistanceKm(visibleTrip);
+  const tripCount = historyItems.length;
+  const totalDistanceKm = historyItems.reduce((total, item) => total + (item.summary.distance_m || 0), 0) / 1000;
+  const totalDriveMinutes = Math.round(historyItems.reduce((total, item) => total + (item.summary.duration_seconds || 0), 0) / 60);
+  const pendingCount = localTripRecords.filter(record => record.syncStatus !== 'uploaded').length;
+  const detailItem = selectedTrip || (demoPreview ? { trip_id: demoPreview.trip_id, trip: demoPreview, summary: localHistorySummary({ trip: demoPreview, syncStatus: 'demo' }), syncStatus: 'demo' } : latestHistoryItem);
+  const detailTrip = detailItem?.trip || null;
+  const detailSummary = detailItem?.summary || null;
+  const detailStats = detailTrip ? summarize(detailTrip) : null;
+  const detailInsights = detailTrip ? drivingInsights(detailTrip) : null;
   const menuProps = {
     onMenu: () => setDrawerOpen(true), menuVisible: drawerOpen, onCloseMenu: () => setDrawerOpen(false),
     onNavigate: destination => { setDrawerOpen(false); setScreen(destination); },
   };
-  const coachText = !latest || insights?.score == null
+  const activeScore = visibleTrip ? insights?.score : visibleServerSummary?.score;
+  const activeComponents = visibleTrip ? insights?.components : visibleServerSummary?.components;
+  const coachText = activeScore == null
     ? 'Complete a reliable trip or open the demo to reveal personalized driving insights.'
-    : insights.components.braking >= insights.components.acceleration
-      ? `Your braking smoothness is your strongest signal at ${insights.components.braking}/100.`
-      : `Your acceleration smoothness is your strongest signal at ${insights.components.acceleration}/100.`;
+    : (activeComponents?.braking ?? 0) >= (activeComponents?.acceleration ?? 0)
+      ? `Your braking smoothness is your strongest signal at ${activeComponents?.braking ?? '—'}/100.`
+      : `Your acceleration smoothness is your strongest signal at ${activeComponents?.acceleration ?? '—'}/100.`;
+  const liveTrip = recording ? trip.current : null;
+  const liveInsights = liveTrip ? drivingInsights(liveTrip) : null;
+  const liveLastEvent = liveInsights?.events.at(-1) || null;
+  const liveDurationSeconds = liveTrip ? Math.max(0, Math.round((now - liveTrip.started_at_ms) / 1000)) : 0;
+  const liveMinutes = String(Math.floor(liveDurationSeconds / 60)).padStart(2, '0');
+  const liveSeconds = String(liveDurationSeconds % 60).padStart(2, '0');
+  const liveSpeedKph = Number.isFinite(fix?.speed_mps) ? Math.max(0, Math.round(fix.speed_mps * 3.6)) : 0;
+  const liveGpsLabel = !fix ? 'Waiting' : fix.accuracy_m <= 10 ? 'Strong' : fix.accuracy_m <= 20 ? 'Fair' : 'Weak';
   const profileFullName = [userProfile.firstName, userProfile.lastName].filter(Boolean).join(' ') || account?.displayName || '';
   const profileInitials = profileFullName ? profileFullName.split(/\s+/).slice(0, 2).map(value => value[0]).join('').toUpperCase() : 'DM';
   const draftInitials = [firstName, lastName].filter(Boolean).map(value => value.trim()[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'DM';
@@ -599,13 +693,9 @@ function DriverMemoryApp() {
     <ScrollView contentContainerStyle={s.accountChoicePage}>
       <View style={s.accountHero}><Text style={s.accountEyebrow}>YOUR DRIVING MEMORY</Text><Text style={s.accountHeroTitle}>Choose how you want to begin</Text><Text style={s.accountHeroBody}>You can create an account now or explore DriverMemory first. Recording a trip does not require an account.</Text></View>
 
-      <View style={s.syncChoiceCard}><Text style={s.h2}>What happens to my trips?</Text><Text style={s.muted}>Choose your initial preference. You can change it later in Profile.</Text>
-        <Pressable accessibilityRole="radio" accessibilityState={{ checked: !shareConsent }} onPress={() => updateSharePreference(false)} style={[s.dataChoice, !shareConsent && s.dataChoiceSelected]}>
-          <View style={[s.radioOuter, !shareConsent && s.radioOuterSelected]}>{!shareConsent && <View style={s.radioInner} />}</View><View style={{ flex: 1 }}><Text style={s.dataChoiceTitle}>Keep trips on this phone</Text><Text style={s.dataChoiceBody}>Your reviewed driving data stays local until you decide otherwise.</Text></View>
-        </Pressable>
-        <Pressable accessibilityRole="radio" accessibilityState={{ checked: shareConsent }} onPress={() => updateSharePreference(true)} style={[s.dataChoice, shareConsent && s.dataChoiceSelected]}>
-          <View style={[s.radioOuter, shareConsent && s.radioOuterSelected]}>{shareConsent && <View style={s.radioInner} />}</View><View style={{ flex: 1 }}><Text style={s.dataChoiceTitle}>Allow secure trip sync</Text><Text style={s.dataChoiceBody}>Only trips you review and manually sync are sent. This version sends timing, speed, GPS accuracy and heading, without route coordinates or video.</Text></View>
-        </Pressable>
+      <View style={s.syncChoiceCard}><Text style={s.h2}>How your trips are saved</Text>
+        <Text style={s.body}>With an account, completed trips sync automatically to your private DriverMemory history. If the connection is unavailable, they wait safely on this phone and retry later.</Text>
+        <Text style={s.muted}>This version sends trip timing, speed, GPS accuracy, heading and phone motion evidence. It does not send route coordinates, video or microphone recordings.</Text>
       </View>
 
       <View style={s.accountActions}><Button title="Create my account" onPress={() => openAuth('signup', 'account_choice')} />
@@ -629,14 +719,14 @@ function DriverMemoryApp() {
           <Text style={s.fieldLabel}>Password</Text>
           <TextInput accessibilityLabel="Password" value={password} onChangeText={setPassword} secureTextEntry textContentType={authMode === 'signup' ? 'newPassword' : 'password'} autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'} placeholder="At least 8 characters" placeholderTextColor="#8a96a8" style={s.authInput} />
           {authMode === 'signup' && <><Text style={s.fieldLabel}>Confirm password</Text><TextInput accessibilityLabel="Confirm password" value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry textContentType="newPassword" autoComplete="new-password" placeholder="Enter your password again" placeholderTextColor="#8a96a8" style={s.authInput} /></>}
-          <View style={s.authConsentRow}><View style={[s.authConsentIcon, shareConsent && s.authConsentIconActive]}><Text style={[s.authConsentIconText, shareConsent && s.authConsentIconTextActive]}>{shareConsent ? '✓' : '⌂'}</Text></View><View style={{ flex: 1 }}><Text style={s.authConsentTitle}>{shareConsent ? 'Manual trip sync enabled' : 'Local trips only'}</Text><Text style={s.authConsentBody}>{shareConsent ? 'Nothing uploads automatically. You choose Sync after reviewing a trip.' : 'You can enable secure sync later from Profile.'}</Text></View></View>
+          <View style={s.authConsentRow}><View style={[s.authConsentIcon, s.authConsentIconActive]}><Text style={[s.authConsentIconText, s.authConsentIconTextActive]}>✓</Text></View><View style={{ flex: 1 }}><Text style={s.authConsentTitle}>Private trip history</Text><Text style={s.authConsentBody}>Completed trips sync automatically while you are signed in. Offline trips wait on this phone and retry when the app reconnects.</Text></View></View>
           {!FIREBASE_API_KEY && <Text accessibilityRole="alert" style={s.error}>Account sign-in is not configured in this local app session. Restart Expo after adding the public Firebase configuration.</Text>}
           {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
           <Button title={authBusy ? 'Please wait…' : authMode === 'signup' ? 'Create account' : 'Sign in'} disabled={authBusy || !FIREBASE_API_KEY} onPress={() => authenticate(authMode)} />
           {authMode === 'signin' && <Pressable accessibilityRole="button" disabled={authBusy} onPress={resetPassword} style={s.forgotButton}><Text style={s.forgotText}>Forgot password?</Text></Pressable>}
         </View>
         <Pressable accessibilityRole="button" onPress={() => { setError(''); setPassword(''); setConfirmPassword(''); setAuthMode(authMode === 'signup' ? 'signin' : 'signup'); }} style={s.authSwitch}><Text style={s.authSwitchText}>{authMode === 'signup' ? 'Already have an account? ' : 'New to DriverMemory? '}<Text style={s.authSwitchLink}>{authMode === 'signup' ? 'Sign in' : 'Create account'}</Text></Text></Pressable>
-        <Text style={s.authLegal}>Your email is used for authentication. Trips remain private unless you explicitly enable sharing and sync a reviewed trip.</Text>
+        <Text style={s.authLegal}>Your email is used for authentication. Your trips are stored in your private DriverMemory account and are not shared with insurers or vehicle companies.</Text>
       </ScrollView>
     </KeyboardAvoidingView>
   </SafeAreaView>;
@@ -689,7 +779,7 @@ function DriverMemoryApp() {
 
   if (screen === 'capture') return <Page screen={screen} title="Trip Recorder" back onBack={() => setScreen('home')}>
     <View style={s.captureHero}><Text style={s.dashboardEyebrow}>FOREGROUND PHONE CAPTURE</Text><Text style={s.captureTitle}>{recording ? 'Trip in progress' : 'Ready when parked'}</Text><Text style={s.dashboardMuted}>{status}</Text>
-      {recording && <><Text style={s.captureCount}>{count}</Text><Text style={s.dashboardMuted}>sensor samples recorded locally</Text></>}
+      {recording && <><View style={s.liveMetricRow}><View style={s.liveMetricPrimary}><Text style={s.liveMetricValue}>{liveSpeedKph}</Text><Text style={s.liveMetricUnit}>km/h</Text></View><View style={s.liveMetric}><Text style={s.liveMetricSmallValue}>{liveMinutes}:{liveSeconds}</Text><Text style={s.liveMetricUnit}>duration</Text></View><View style={s.liveMetric}><Text style={s.liveMetricSmallValue}>{liveInsights?.events.length || 0}</Text><Text style={s.liveMetricUnit}>possible events</Text></View></View><View style={s.liveStatusRow}><Text style={s.dashboardMuted}>GPS {liveGpsLabel}{Number.isFinite(fix?.accuracy_m) ? ` · ±${Math.round(fix.accuracy_m)} m` : ''}</Text><Text style={s.dashboardMuted}>{count} GPS samples</Text></View>{liveLastEvent && <View style={s.liveEventNotice}><Text style={s.liveEventNoticeText}>{eventNames[liveLastEvent.type]} · provisional phone estimate</Text></View>}</>}
     </View>
     <View style={s.card}><Text style={s.h2}>{recording ? 'Keep your attention on the road' : 'Trip checklist'}</Text>
       {recording ? <><Text style={s.muted}>No interaction is required. The capture stops if the app leaves the foreground.</Text><Button title="Stop capture" secondary onPress={() => finish()} /></> : <>
@@ -716,28 +806,33 @@ function DriverMemoryApp() {
   </Page>;
 
   if (screen === 'trip_details') return <Page screen={screen} title="Trip Details" back onBack={() => setScreen('trips')} action="•••">
-    {!latest ? <EmptyCard title="No trip yet" body="Record a trip or load the interface demo first." action="Back to Home" onPress={() => setScreen('home')} /> : <>
+    {!detailItem ? <EmptyCard title="No trip yet" body="Record a trip or load the interface demo first." action="Back to Home" onPress={() => setScreen('home')} /> : detailTrip ? <>
       <View style={s.tripHero}><View style={s.routeCanvas}><View style={s.routeStart} /><View style={[s.routeSegment, { width: 74, left: 38, top: 56, transform: [{ rotate: '-12deg' }] }]} /><View style={[s.routeSegment, { width: 92, left: 103, top: 50, transform: [{ rotate: '13deg' }] }]} /><View style={[s.routeSegment, { width: 74, left: 187, top: 61, transform: [{ rotate: '-18deg' }] }]} /><View style={s.routeEnd} /></View>
-        <Text style={s.tripDate}>{new Date(latest.started_at_ms).toLocaleString()}</Text><Text style={s.tripTitle}>{latest.demo ? 'Synthetic Interface Demo' : 'Your latest drive'}</Text>
-        <Text style={s.tripMeta}>{Math.round(stats.duration_seconds / 60)} min  •  {distanceKm.toFixed(1)} km  •  Phone capture</Text></View>
-      <View style={s.metricRow}>{[['Braking', insights.components.braking], ['Acceleration', insights.components.acceleration], ['Cornering', insights.components.cornering]].map(([name, value]) => <View key={name} style={s.tripMetric}><Text style={s.tripMetricName}>{name}</Text><Text style={s.tripMetricValue}>{insights.score == null ? '—' : value}</Text><Text style={s.tripMetricUnit}>/100</Text></View>)}</View>
+        <Text style={s.tripDate}>{new Date(detailTrip.started_at_ms).toLocaleString()}</Text><Text style={s.tripTitle}>{detailTrip.demo ? 'Synthetic Interface Demo' : 'Your drive'}</Text>
+        <Text style={s.tripMeta}>{Math.round(detailStats.duration_seconds / 60)} min  •  {tripDistanceKm(detailTrip).toFixed(1)} km  •  Phone capture</Text></View>
+      <View style={s.metricRow}>{[['Braking', detailInsights.components.braking], ['Acceleration', detailInsights.components.acceleration], ['Cornering', detailInsights.components.cornering]].map(([name, value]) => <View key={name} style={s.tripMetric}><Text style={s.tripMetricName}>{name}</Text><Text style={s.tripMetricValue}>{detailInsights.score == null ? '—' : value}</Text><Text style={s.tripMetricUnit}>/100</Text></View>)}</View>
       <View style={s.tabs}>{['timeline', 'map', 'stats'].map(tab => <Pressable key={tab} onPress={() => setTripTab(tab)} style={[s.tab, tripTab === tab && s.tabActive]}><Text style={[s.tabText, tripTab === tab && s.tabTextActive]}>{tab[0].toUpperCase() + tab.slice(1)}</Text></Pressable>)}</View>
-      {tripTab === 'timeline' && <TripEvents insights={insights} />}
+      {tripTab === 'timeline' && <TripEvents insights={detailInsights} />}
       {tripTab === 'map' && <View style={s.card}><Text style={s.h2}>Route privacy</Text><Text style={s.body}>This version does not retain route coordinates, so a real map cannot be reconstructed from the saved trip.</Text></View>}
-      {tripTab === 'stats' && <View style={s.card}><Text style={s.h2}>Trip evidence</Text><View style={s.detailLine}><Text style={s.muted}>Reliable GPS coverage</Text><Text style={s.detailValue}>{Math.round(insights.reliable_coverage * 100)}%</Text></View><View style={s.detailLine}><Text style={s.muted}>Possible events</Text><Text style={s.detailValue}>{insights.events.length}</Text></View><View style={s.detailLine}><Text style={s.muted}>Motion samples</Text><Text style={s.detailValue}>{insights.motion_samples}</Text></View><View style={s.detailLine}><Text style={s.muted}>Gyroscope samples</Text><Text style={s.detailValue}>{insights.gyro_samples}</Text></View></View>}
-      {latest?.clip?.uri && canReview && <ReviewClip trip={latest} onSave={updateLatest} onError={displayError} />}
+      {tripTab === 'stats' && <View style={s.card}><Text style={s.h2}>Trip evidence</Text><View style={s.detailLine}><Text style={s.muted}>Reliable GPS coverage</Text><Text style={s.detailValue}>{Math.round(detailInsights.reliable_coverage * 100)}%</Text></View><View style={s.detailLine}><Text style={s.muted}>Possible events</Text><Text style={s.detailValue}>{detailInsights.events.length}</Text></View><View style={s.detailLine}><Text style={s.muted}>Motion samples</Text><Text style={s.detailValue}>{detailInsights.motion_samples}</Text></View><View style={s.detailLine}><Text style={s.muted}>Gyroscope samples</Text><Text style={s.detailValue}>{detailInsights.gyro_samples}</Text></View></View>}
+      {detailTrip?.clip?.uri && canReview && <ReviewClip trip={detailTrip} onSave={updateLatest} onError={displayError} />}
+    </> : <>
+      <ServerDrivingDashboard summary={detailSummary} />
+      <View style={s.card}><Text style={s.h2}>Trip details</Text><View style={s.detailLine}><Text style={s.muted}>Date</Text><Text style={s.detailValue}>{new Date(detailSummary.started_at).toLocaleDateString()}</Text></View><View style={s.detailLine}><Text style={s.muted}>Distance</Text><Text style={s.detailValue}>{((detailSummary.distance_m || 0) / 1000).toFixed(1)} km</Text></View><View style={s.detailLine}><Text style={s.muted}>Average speed</Text><Text style={s.detailValue}>{detailSummary.mean_speed_kph == null ? '—' : `${detailSummary.mean_speed_kph} km/h`}</Text></View><View style={s.detailLine}><Text style={s.muted}>Evidence status</Text><Text style={s.detailValue}>{detailSummary.status === 'ready' ? 'Scored' : 'More data needed'}</Text></View></View>
+      <View style={s.card}><Text style={s.h2}>Event timeline</Text>{detailSummary.events?.length ? detailSummary.events.map((event, index) => <View key={`${event.type}-${index}`} style={s.eventRow}><View style={s.eventDot} /><View style={{ flex: 1 }}><Text style={s.eventTitle}>{eventNames[event.type] || event.type}</Text><Text style={s.muted}>{new Date(event.recorded_at).toLocaleTimeString()} · estimated {event.estimated_mps2} m/s²</Text></View></View>) : <Text style={s.muted}>No possible hard braking, acceleration, or cornering events in reliable intervals.</Text>}</View>
     </>}
   </Page>;
 
   if (screen === 'home') return <Page screen={screen} onChange={setScreen} {...menuProps}>
     {!account && guestPromptVisible && <View style={s.guestPrompt}>
-      <View style={s.guestPromptTop}><View style={s.guestPromptIcon}><Text style={s.guestPromptIconText}>DM</Text></View><View style={{ flex: 1 }}><Text style={s.guestPromptTitle}>Save your driving memory</Text><Text style={s.guestPromptBody}>Create an account when you are ready to sync reviewed trips and build your profile.</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Dismiss account reminder" onPress={() => setGuestPromptVisible(false)} style={s.guestPromptClose}><Text style={s.guestPromptCloseText}>×</Text></Pressable></View>
+      <View style={s.guestPromptTop}><View style={s.guestPromptIcon}><Text style={s.guestPromptIconText}>DM</Text></View><View style={{ flex: 1 }}><Text style={s.guestPromptTitle}>Keep your driving memory</Text><Text style={s.guestPromptBody}>Create an account to save your trip history securely and sync offline trips automatically.</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Dismiss account reminder" onPress={() => setGuestPromptVisible(false)} style={s.guestPromptClose}><Text style={s.guestPromptCloseText}>×</Text></Pressable></View>
       <View style={s.guestPromptActions}><Pressable accessibilityRole="button" onPress={() => openAuth('signup', 'home')} style={s.guestPromptPrimary}><Text style={s.guestPromptPrimaryText}>Create account</Text></Pressable><Pressable accessibilityRole="button" onPress={() => openAuth('signin', 'home')} style={s.guestPromptSecondary}><Text style={s.guestPromptSecondaryText}>Sign in</Text></Pressable></View>
     </View>}
-    <DrivingDashboard trip={latest} insights={insights} summary={stats} />
-    <View style={s.quickStats}><View style={s.quickStat}><Text style={s.quickValue}>{latest ? 1 : 0}</Text><Text style={s.quickLabel}>Trips this week</Text></View><View style={s.quickStat}><Text style={s.quickValue}>{distanceKm.toFixed(1)}</Text><Text style={s.quickLabel}>Kilometres</Text></View><View style={s.quickStat}><Text style={s.quickValue}>{stats ? `${Math.round(stats.duration_seconds / 60)}m` : '0m'}</Text><Text style={s.quickLabel}>Drive time</Text></View></View>
-    <View style={s.sectionHeading}><Text style={s.h2}>Recent Trip</Text>{latest && <Pressable onPress={() => setScreen('trips')}><Text style={s.link}>See All</Text></Pressable>}</View>
-    {latest ? <Pressable onPress={() => setScreen('trip_details')} style={s.recentCard}><View style={s.miniMap}><View style={s.miniRoute} /><Text style={s.miniPin}>●</Text></View><View style={{ flex: 1 }}><Text style={s.tripDate}>{latest.demo ? 'SYNTHETIC DEMO' : new Date(latest.started_at_ms).toLocaleDateString()}</Text><Text style={s.recentTitle}>{latest.demo ? 'Interface preview trip' : 'Latest private trip'}</Text><Text style={s.muted}>{Math.round(stats.duration_seconds / 60)} min  •  {distanceKm.toFixed(1)} km</Text></View><Text style={s.chevron}>›</Text></Pressable>
+    {visibleTrip ? <DrivingDashboard trip={visibleTrip} insights={insights} summary={stats} /> : <ServerDrivingDashboard summary={visibleServerSummary} />}
+    {demoPreview && <Button title="Close demo preview" secondary onPress={() => setDemoPreview(null)} />}
+    <View style={s.quickStats}><View style={s.quickStat}><Text style={s.quickValue}>{tripCount}</Text><Text style={s.quickLabel}>Trips</Text></View><View style={s.quickStat}><Text style={s.quickValue}>{totalDistanceKm.toFixed(1)}</Text><Text style={s.quickLabel}>Kilometres</Text></View><View style={s.quickStat}><Text style={s.quickValue}>{totalDriveMinutes}m</Text><Text style={s.quickLabel}>Drive time</Text></View></View>
+    <View style={s.sectionHeading}><Text style={s.h2}>Recent Trip</Text>{latestHistoryItem && <Pressable onPress={() => setScreen('trips')}><Text style={s.link}>See All</Text></Pressable>}</View>
+    {latestHistoryItem ? <Pressable onPress={() => { setDemoPreview(null); setSelectedTrip(latestHistoryItem); setScreen('trip_details'); }} style={s.recentCard}><View style={s.miniMap}><View style={s.miniRoute} /><Text style={s.miniPin}>●</Text></View><View style={{ flex: 1 }}><Text style={s.tripDate}>{new Date(latestHistoryItem.summary.started_at).toLocaleDateString()}</Text><Text style={s.recentTitle}>Latest drive</Text><Text style={s.muted}>{Math.round(latestHistoryItem.summary.duration_seconds / 60)} min  •  {((latestHistoryItem.summary.distance_m || 0) / 1000).toFixed(1)} km · {latestHistoryItem.syncStatus === 'uploaded' ? 'Synced' : 'Sync pending'}</Text></View><Text style={s.chevron}>›</Text></Pressable>
       : <EmptyCard title="Your first drive starts here" body="Use the demo to review the complete interface, or prepare a real phone capture." />}
     <View style={s.coachCard}><View style={s.coachBadge}><Text style={s.coachBadgeText}>AI</Text></View><View style={{ flex: 1 }}><Text style={s.coachTitle}>AI Coach Insight</Text><Text style={s.coachBody}>{coachText}</Text><Text style={s.coachNote}>Feedback based on available phone evidence.</Text></View><Text style={s.coachArrow}>›</Text></View>
     <Button title="Start a new drive" onPress={() => setScreen('capture')} />
@@ -746,33 +841,33 @@ function DriverMemoryApp() {
   </Page>;
 
   if (screen === 'trips') return <Page screen={screen} onChange={setScreen} title="Trips" {...menuProps}>
-    <View style={s.pageIntro}><Text style={s.pageTitle}>Your drives</Text><Text style={s.pageSubtitle}>Review trips saved locally on this phone.</Text></View>
-    {latest ? <Pressable onPress={() => setScreen('trip_details')} style={s.tripListCard}><View style={s.tripListTop}><View><Text style={s.tripDate}>{latest.demo ? 'SYNTHETIC DEMO' : new Date(latest.started_at_ms).toLocaleDateString()}</Text><Text style={s.recentTitle}>{latest.demo ? 'Interface preview trip' : 'Latest captured trip'}</Text></View><View style={s.listScore}><Text style={s.listScoreValue}>{insights.score ?? '—'}</Text><Text style={s.listScoreUnit}>/100</Text></View></View><Text style={s.muted}>{Math.round(stats.duration_seconds / 60)} min  •  {distanceKm.toFixed(1)} km  •  {insights.events.length} possible events</Text><Text style={s.link}>Open trip details  →</Text></Pressable>
+    <View style={s.pageIntro}><Text style={s.pageTitle}>Your drives</Text><Text style={s.pageSubtitle}>{account ? 'Your private account history, including trips captured on this phone.' : 'Trips wait securely on this phone until you sign in.'}</Text></View>
+    {historyItems.length ? historyItems.map(item => <Pressable key={item.trip_id} onPress={() => { setDemoPreview(null); setSelectedTrip(item); setScreen('trip_details'); }} style={s.tripListCard}><View style={s.tripListTop}><View><Text style={s.tripDate}>{new Date(item.summary.started_at).toLocaleDateString()}</Text><Text style={s.recentTitle}>Captured drive</Text></View><View style={s.listScore}><Text style={s.listScoreValue}>{item.summary.score ?? '—'}</Text><Text style={s.listScoreUnit}>/100</Text></View></View><Text style={s.muted}>{Math.round(item.summary.duration_seconds / 60)} min  •  {((item.summary.distance_m || 0) / 1000).toFixed(1)} km  •  {item.summary.event_count || 0} possible events</Text><Text style={s.link}>{item.syncStatus === 'uploaded' ? 'Synced to your account' : item.syncStatus === 'failed' ? 'Saved offline · retry pending' : 'Waiting for secure sync'}  →</Text></Pressable>)
       : <EmptyCard title="No trips recorded" body="Load the interface demo or start a phone capture while safely parked." action="Open Recorder" onPress={() => setScreen('capture')} />}
     <Button title="Start a new drive" onPress={() => setScreen('capture')} />
   </Page>;
 
   if (screen === 'insights') return <Page screen={screen} onChange={setScreen} title="Insights" {...menuProps}>
     <View style={s.pageIntro}><Text style={s.pageTitle}>Driving insights</Text><Text style={s.pageSubtitle}>A transparent view of the evidence behind the current phone-derived score.</Text></View>
-    {!latest ? <EmptyCard title="Insights need a trip" body="Open the interface demo to preview this screen without a car." action="Load interface demo" onPress={showDemo} /> : <>
-      <DrivingDashboard trip={latest} insights={insights} summary={stats} />
-      <View style={s.card}><Text style={s.h2}>What the score means</Text><Text style={s.body}>The current score describes smoothness from reliable GPS speed and course intervals. Phone motion is supporting evidence until mount orientation is calibrated.</Text><Text style={s.muted}>{insights.methodology}</Text></View>
-      <View style={s.card}><Text style={s.h2}>Evidence quality</Text><View style={s.qualityTrack}><View style={[s.qualityFill, { width: `${Math.round(insights.reliable_coverage * 100)}%` }]} /></View><Text style={s.body}>{Math.round(insights.reliable_coverage * 100)}% reliable GPS coverage</Text>{insights.data_gaps.length ? <Text style={s.muted}>{insights.data_gaps.join(' ')}</Text> : <Text style={s.muted}>No major evidence gaps were detected.</Text>}</View>
+    {!visibleTrip && !visibleServerSummary ? <EmptyCard title="Insights need a trip" body="Open the interface demo to preview this screen without a car." action="Load interface demo" onPress={showDemo} /> : <>
+      {visibleTrip ? <DrivingDashboard trip={visibleTrip} insights={insights} summary={stats} /> : <ServerDrivingDashboard summary={visibleServerSummary} />}
+      <View style={s.card}><Text style={s.h2}>What the score means</Text><Text style={s.body}>The current score describes smoothness from reliable GPS speed and course intervals. Phone motion is supporting evidence until mount orientation is calibrated.</Text>{visibleTrip && <Text style={s.muted}>{insights.methodology}</Text>}</View>
+      <View style={s.card}><Text style={s.h2}>Evidence quality</Text><View style={s.qualityTrack}><View style={[s.qualityFill, { width: `${Math.round((visibleTrip ? insights.reliable_coverage : visibleServerSummary.reliable_coverage || 0) * 100)}%` }]} /></View><Text style={s.body}>{Math.round((visibleTrip ? insights.reliable_coverage : visibleServerSummary.reliable_coverage || 0) * 100)}% reliable GPS coverage</Text>{visibleTrip && insights.data_gaps.length ? <Text style={s.muted}>{insights.data_gaps.join(' ')}</Text> : <Text style={s.muted}>Evidence quality is shown for the selected scoring version.</Text>}</View>
     </>}
   </Page>;
 
   return <Page screen="profile" onChange={setScreen} title="Profile" {...menuProps}>
-    <View style={[s.profileHero, account && s.profileHeroSigned]}><View style={[s.avatar, account && s.avatarSigned]}>{account && userProfile.photoUri ? <Image source={{ uri: userProfile.photoUri }} style={s.avatarImage} /> : <Text style={s.avatarText}>{account ? profileInitials : 'DM'}</Text>}</View><View style={{ flex: 1 }}><Text style={s.profileName}>{account ? profileFullName || 'Add your name' : 'Guest driver'}</Text><Text style={s.profileSubtitle}>{account ? account.email : 'Your trips currently stay on this phone'}</Text></View><View style={[s.profileBadge, account && s.profileBadgeSigned]}><Text style={[s.profileBadgeText, account && s.profileBadgeTextSigned]}>{account ? 'SIGNED IN' : 'LOCAL'}</Text></View></View>
+    <View style={[s.profileHero, account && s.profileHeroSigned]}><View style={[s.avatar, account && s.avatarSigned]}>{account && userProfile.photoUri ? <Image source={{ uri: userProfile.photoUri }} style={s.avatarImage} /> : <Text style={s.avatarText}>{account ? profileInitials : 'DM'}</Text>}</View><View style={{ flex: 1 }}><Text style={s.profileName}>{account ? profileFullName || 'Add your name' : 'Guest driver'}</Text><Text style={s.profileSubtitle}>{account ? account.email : 'Offline trips are waiting on this phone'}</Text></View><View style={[s.profileBadge, account && s.profileBadgeSigned]}><Text style={[s.profileBadgeText, account && s.profileBadgeTextSigned]}>{account ? 'SIGNED IN' : 'LOCAL'}</Text></View></View>
 
     {!recording && !account && <View style={s.guestAccountPanel}>
       <View style={s.guestAccountGlow} />
-      <Text style={s.guestAccountEyebrow}>OPTIONAL ACCOUNT</Text><Text style={s.guestAccountTitle}>Keep your driving memory connected</Text><Text style={s.guestAccountBody}>Create an account without changing your current local-only choice. Nothing is uploaded automatically.</Text>
+      <Text style={s.guestAccountEyebrow}>PRIVATE ACCOUNT</Text><Text style={s.guestAccountTitle}>Keep your driving memory connected</Text><Text style={s.guestAccountBody}>Create an account to preserve your trip history and use it across devices. Trips already waiting on this phone will sync automatically.</Text>
       <View style={s.profileBenefits}>{[
         ['✓', 'Keep one secure sign-in for DriverMemory'],
-        ['✓', 'Choose which reviewed trips to sync'],
+        ['✓', 'Recover your complete trip history'],
         ['✓', 'Delete your account and synced data'],
       ].map(([icon, label]) => <View key={label} style={s.profileBenefitRow}><View style={s.profileBenefitIcon}><Text style={s.profileBenefitIconText}>{icon}</Text></View><Text style={s.profileBenefitText}>{label}</Text></View>)}</View>
-      <View style={s.localOnlyNotice}><View style={s.localOnlyIcon}><Text style={s.localOnlyIconText}>⌂</Text></View><View style={{ flex: 1 }}><Text style={s.localOnlyTitle}>Local-only remains selected</Text><Text style={s.localOnlyBody}>Creating an account will not send your existing trips.</Text></View></View>
+      <View style={s.localOnlyNotice}><View style={s.localOnlyIcon}><Text style={s.localOnlyIconText}>⌂</Text></View><View style={{ flex: 1 }}><Text style={s.localOnlyTitle}>{pendingCount} trip{pendingCount === 1 ? '' : 's'} waiting</Text><Text style={s.localOnlyBody}>They remain on this phone until you sign in, then sync to your private history.</Text></View></View>
       <Button title="Create my account" disabled={authBusy} onPress={() => openAuth('signup', 'profile')} />
       <Pressable accessibilityRole="button" disabled={authBusy} onPress={() => openAuth('signin', 'profile')} style={s.profileSignInLink}><Text style={s.profileSignInText}>Already have an account? <Text style={s.profileSignInStrong}>Sign in</Text></Text></Pressable>
     </View>}
@@ -780,25 +875,16 @@ function DriverMemoryApp() {
     {!recording && account && <View style={s.signedAccountCard}>
       <View style={s.signedAccountTop}><View><Text style={s.eyebrow}>ACCOUNT & SYNC</Text><Text style={s.h2}>Your DriverMemory account</Text></View><View style={s.secureBadge}><Text style={s.secureBadgeText}>✓ SECURE</Text></View></View>
       <View style={s.accountEmailRow}><View style={s.accountEmailIcon}><Text style={s.accountEmailIconText}>@</Text></View><View style={{ flex: 1 }}><Text style={s.accountEmailLabel}>SIGNED IN AS</Text><Text style={s.accountEmailValue}>{account.email}</Text></View></View>
-      <View style={s.syncPreferenceBox}><Toggle label="Allow manual sync for reviewed trips" value={shareConsent} disabled={syncing} onChange={updateSharePreference} /><Text style={s.syncPreferenceHelp}>{shareConsent ? 'Sync is available after you review a driver trip. Uploads never start automatically.' : 'Trips and driving evidence remain on this phone.'}</Text></View>
+      <View style={s.syncPreferenceBox}><Text style={s.authConsentTitle}>{syncing ? 'Syncing trip history…' : pendingCount ? `${pendingCount} trip${pendingCount === 1 ? '' : 's'} waiting to sync` : 'Trip history is up to date'}</Text><Text style={s.syncPreferenceHelp}>Completed trips sync automatically. If the network is unavailable, they stay queued on this phone and retry when the app reconnects.</Text></View>
       <Button title={profileFullName ? 'Edit personal details' : 'Add name and photo'} disabled={profileBusy || authBusy} onPress={openProfileEditor} />
       <Button title="Sign out" secondary disabled={authBusy || syncing} onPress={signOut} />
     </View>}
 
     <View style={s.card}><Text style={s.h2}>App preferences</Text><Toggle label="Allow local motion and speed collection" value={consent} disabled={busy || syncing || listening} onChange={setConsent} /><Toggle label="Trip summary notifications" value={notificationsOn} onChange={setNotificationsOn} /></View>
     {latest && <View style={s.card}><Text style={s.eyebrow}>{latest.demo ? 'SYNTHETIC DEMO' : 'LATEST LOCAL TRIP'}</Text><Text style={s.h2}>Data controls</Text><Text style={s.body}>Choose a comfort preference, then export your portable profile or reviewed trip.</Text><View style={s.row}>{['gentle', 'balanced', 'responsive'].map(value => <Pressable key={value} onPress={() => setPace(value)} style={[s.chip, pace === value && s.selected]}><Text style={[s.small, pace === value && s.smallSelected]}>{value}</Text></Pressable>)}</View><Button title="Export portable profile" disabled={!canReview} onPress={() => exportValue(portableProfile(latest, { pace }), 'drivermemory-profile.json')} /><Button title="Export reviewed trip" secondary disabled={!canReview} onPress={() => exportValue(exportableTrip(latest), 'drivermemory-trip.json')} /></View>}
-    {!recording && latest && <View style={s.card}><Text style={s.eyebrow}>SECURE SYNC</Text><Text style={s.h2}>Sync this reviewed trip</Text>
-      <Text style={s.body}>Sends only trip timing plus each sample's speed, GPS accuracy and heading. No route coordinates, video, IMU axes or notes leave your phone.</Text>
-      {!account && <Text style={s.muted}>Create an account or sign in from the profile card above before syncing.</Text>}
-      {!API_ORIGIN && <Text style={s.muted}>Sync is not configured in this build.</Text>}
-      <Button title={syncing ? 'Syncing securely...' : 'Sync latest reviewed trip'} disabled={!canSync || syncing} onPress={syncLatest} />
-      {latest.role !== 'driver' && <Text style={s.muted}>This trip is excluded as passenger/unconfirmed data and cannot be synced as driver behavior.</Text>}
-      {syncResult && <Text style={s.muted}>Last sync: {syncResult.accepted_samples} trust-approved samples in this trip; {syncResult.total_samples} stored for your profile. Retrying the same trip is safe.</Text>}
-      {serverProfile && <Text style={s.muted}>Your profile: {serverProfile.verified_samples} stored samples{serverConfidence == null ? '' : `, ${Math.round(serverConfidence * 100)}% embedding confidence`}. Descriptive only, not an insurance score.</Text>}
-      <Text style={s.muted}>Review driver/passenger attribution before syncing. "Delete my account" erases every synced trip from DriverMemory servers.</Text>
-    </View>}
+    {!recording && account && <View style={s.card}><Text style={s.eyebrow}>SECURE CLOUD HISTORY</Text><Text style={s.h2}>Automatic trip sync</Text><Text style={s.body}>Trip timing, speed, GPS accuracy, heading and phone motion evidence are saved to your private account. Route coordinates, video and microphone recordings are excluded.</Text>{syncResult && <Text style={s.muted}>Latest upload: {syncResult.accepted_samples} normalized samples. Retrying the same trip cannot create a duplicate.</Text>}{serverProfile && <Text style={s.muted}>Your profile: {serverProfile.verified_samples} stored samples{serverConfidence == null ? '' : `, ${Math.round(serverConfidence * 100)}% embedding confidence`}.</Text>}<Text style={s.muted}>Deleting your account erases synced trips and their archived telemetry from DriverMemory servers.</Text></View>}
     {!recording && account && <View style={s.dangerCard}><View style={{ flex: 1 }}><Text style={s.dangerTitle}>Delete account</Text><Text style={s.dangerBody}>Permanently remove your account, synced trips and server profile.</Text></View><Pressable accessibilityRole="button" disabled={authBusy || syncing} onPress={confirmDeleteAccount} style={s.dangerButton}><Text style={s.dangerButtonText}>{authBusy ? 'Deleting…' : 'Delete'}</Text></Pressable></View>}
-    <Button title="Revoke collection and delete local data" secondary onPress={erase} />
+    <Button title="Delete offline data from this phone" secondary onPress={erase} />
     <Text style={s.footer}>DriverMemory provides descriptive phone-derived feedback. It does not control a vehicle or provide a validated safety or insurance rating.</Text>
   </Page>;
 }
@@ -1012,6 +1098,15 @@ const s = StyleSheet.create({
   captureHero: { backgroundColor: '#101c2c', borderRadius: 22, padding: 21, gap: 8 },
   captureTitle: { color: '#fff', fontSize: 25, fontWeight: '800' },
   captureCount: { color: '#fff', fontSize: 52, fontWeight: '850', marginTop: 10 },
+  liveMetricRow: { flexDirection: 'row', gap: 10, marginTop: 14, alignItems: 'stretch' },
+  liveMetricPrimary: { flex: 1.2, backgroundColor: '#0878ff', borderRadius: 16, paddingVertical: 14, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
+  liveMetric: { flex: 1, backgroundColor: '#1c3048', borderRadius: 16, paddingVertical: 14, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
+  liveMetricValue: { color: '#fff', fontSize: 42, lineHeight: 45, fontWeight: '850' },
+  liveMetricSmallValue: { color: '#fff', fontSize: 22, lineHeight: 28, fontWeight: '800' },
+  liveMetricUnit: { color: '#b9c9dd', fontSize: 10, fontWeight: '700', marginTop: 3 },
+  liveStatusRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, marginTop: 4 },
+  liveEventNotice: { backgroundColor: '#3b2c18', borderColor: '#765328', borderWidth: 1, borderRadius: 12, paddingVertical: 9, paddingHorizontal: 11, marginTop: 4 },
+  liveEventNoticeText: { color: '#ffd38b', fontSize: 11, fontWeight: '700' },
   preflightStatus: { backgroundColor: '#eef5ff', borderColor: '#d3e5ff', borderWidth: 1, borderRadius: 14, padding: 13, flexDirection: 'row', alignItems: 'center', gap: 11 },
   preflightDot: { width: 11, height: 11, borderRadius: 6, backgroundColor: '#f0a239' },
   preflightDotReady: { backgroundColor: '#28a36a' },

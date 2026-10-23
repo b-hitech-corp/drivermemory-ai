@@ -109,7 +109,7 @@ Authorization: Bearer dm_driver_<prefix>.<secret>
 Content-Type: application/json
 ```
 
-The server validates the phone-trip contract, rejects synthetic/demo uploads, requires self-attributed driver evidence, and derives canonical longitudinal/lateral motion only from usable GNSS speed, accuracy, course, and timing pairs. Phone IMU axes are not treated as vehicle-frame evidence. Clip metadata, video, annotations, coordinates, and raw phone axes are not persisted as canonical telemetry by this route.
+The server validates the phone-trip contract, rejects synthetic/demo uploads, and derives canonical longitudinal/lateral motion only from usable GNSS speed, accuracy, course, and timing pairs. Phone IMU axes are archived as supporting evidence but are not treated as calibrated vehicle-frame evidence. Clip metadata, video, annotations and route coordinates are excluded. PostgreSQL stores durable trip summaries and exposes authenticated trip-history endpoints; S3 keeps the sanitized detailed upload when configured.
 
 Canonical event IDs are deterministic UUID5 values derived from the trip ID and sample timestamp. The telemetry stores ignore primary-key conflicts, so retrying the same trip does not duplicate stored events. `accepted_samples` reports how many canonical samples passed trust validation in that request; `total_samples` is the stored count and is the field to use when checking retry idempotency.
 

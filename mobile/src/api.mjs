@@ -48,11 +48,15 @@ export function phoneTripSyncPayload(trip) {
     started_at_ms: exported.started_at_ms,
     ended_at_ms: exported.ended_at_ms,
     consent: exported.consent,
+    mounting: exported.mounting,
     samples: exported.samples.map(sample => ({
       t_ms: sample.t_ms,
       speed_mps: sample.speed_mps,
       accuracy_m: sample.accuracy_m,
       heading_deg: sample.heading_deg,
+      accel_phone_mps2: sample.accel_phone_mps2,
+      gyro_phone_rad_s: sample.gyro_phone_rad_s,
+      imu_window: sample.imu_window,
     })),
   };
 }
@@ -115,6 +119,30 @@ export async function syncPhoneTrip({ apiOrigin, driverId, token, trip, fetchImp
 
 export async function fetchDriverProfile({ apiOrigin, driverId, token, fetchImpl, signal }) {
   const url = endpoint(apiOrigin, driverId, '/profile');
+  return requestJson(url, { token, fetchImpl, signal });
+}
+
+export async function fetchTrips({ apiOrigin, driverId, token, limit = 50, offset = 0, fetchImpl, signal }) {
+  const bounded = Math.max(1, Math.min(Number(limit) || 50, 100));
+  const start = Math.max(0, Number(offset) || 0);
+  const url = endpoint(apiOrigin, driverId, `/trips?limit=${bounded}&offset=${start}`);
+  return requestJson(url, { token, fetchImpl, signal });
+}
+
+export async function fetchAllTrips({ apiOrigin, driverId, token, fetchImpl, signal }) {
+  const items = [];
+  let offset = 0;
+  do {
+    const page = await fetchTrips({ apiOrigin, driverId, token, limit: 100, offset, fetchImpl, signal });
+    items.push(...(page.items || []));
+    offset = Number.isInteger(page.next_offset) ? page.next_offset : null;
+  } while (offset !== null && items.length < 10_000);
+  return items;
+}
+
+export async function fetchTrip({ apiOrigin, driverId, token, tripId, fetchImpl, signal }) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(tripId || ''))) throw new DriverMemoryApiError('Enter a valid trip ID.');
+  const url = endpoint(apiOrigin, driverId, `/trips/${encodeURIComponent(tripId)}`);
   return requestJson(url, { token, fetchImpl, signal });
 }
 

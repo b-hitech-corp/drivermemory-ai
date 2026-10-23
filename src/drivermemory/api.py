@@ -18,11 +18,12 @@ from .connectors.tesla import TeslaFleetTelemetryBatch, TeslaFleetTelemetryNorma
 from .cors import CorsFastAPI, cors_origins as _cors_origins
 from .demo import DemoScenario, generate_demo_samples
 from .ingestion import ConsentRequiredError, DriverMemoryIngestionService
-from .mobile_trip import normalize_phone_trip
+from .mobile_trip import normalize_phone_trip, validate_phone_trip
 from .raw_archive import RawArchive
 from .models import DriverBehaviorAnalysis, DriverBehaviorProfile, TelemetrySample
 from .scoring import build_profile
 from .store import SQLiteTelemetryStore, TelemetryStore
+from .trip_history import SQLiteTripStore, TripStore, build_trip_summary
 from .trust import build_driver_trust_pipeline
 
 
@@ -60,6 +61,8 @@ def create_app(
     require_ingest_consent: bool | None = None,
     behavior_agent: DriverBehaviorAgent | None = None,
     raw_archive: "RawArchive | None" = None,
+    trip_store: TripStore | None = None,
+    storage_name: str = "sqlite",
 ) -> FastAPI:
     app = CorsFastAPI(
         allowed_origins=_cors_origins(),
@@ -70,6 +73,7 @@ def create_app(
     store = telemetry_store or SQLiteTelemetryStore()
     normalizer = tesla_normalizer or TeslaFleetTelemetryNormalizer()
     behavior = behavior_agent or DriverBehaviorAgent()
+    trips = trip_store or SQLiteTripStore(getattr(store, "path", None))
 
     control_db = Path(os.getenv("DRIVERMEMORY_CONTROL_DB_PATH", "data/drivermemory-control.sqlite3"))
     consents = consent_store or SQLiteConsentStore(control_db)
@@ -100,7 +104,7 @@ def create_app(
     def health() -> dict[str, str | bool]:
         return {
             "status": "ok",
-            "storage": "sqlite",
+            "storage": storage_name,
             "platform_core": "bhitech_core",
             "behavior_agent": behavior.analysis_version,
             "embedding_version": behavior.embedding_version,
@@ -176,36 +180,57 @@ def create_app(
     @app.post("/v1/drivers/{driver_id}/phone-trip/telemetry")
     def ingest_phone_trip(driver_id: str, trip: dict[str, Any]) -> dict[str, Any]:
         try:
+            validate_phone_trip(trip)
             samples = normalize_phone_trip(trip)
         except (TypeError, ValueError, KeyError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        if not samples:
-            raise HTTPException(
-                status_code=422,
-                detail="No eligible driver GNSS intervals in phone trip",
-            )
         try:
-            result = ingestion.ingest(
-                driver_id,
-                samples,
-                actor="phone_pilot",
-                resource="phone_trip_normalized_telemetry",
-            )
+            if samples:
+                result = ingestion.ingest(
+                    driver_id,
+                    samples,
+                    actor="phone_pilot",
+                    resource="phone_trip_normalized_telemetry",
+                )
+            else:
+                # Preserve short and low-quality trips in history while still
+                # enforcing server-side telemetry consent.
+                if consent_enforced and not consents.has_active(driver_id, ConsentPurpose.TELEMETRY_INGEST):
+                    raise ConsentRequiredError("Active telemetry_ingest consent is required")
+                result = None
         except ConsentRequiredError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-        if raw_archive is not None and result.accepted:
-            raw_archive.put_phone_trip(driver_id, trip)
+        archive_key = raw_archive.put_phone_trip(driver_id, trip) if raw_archive is not None else None
+        summary = build_trip_summary(driver_id, trip, samples, raw_archive_key=archive_key)
+        trips.upsert(driver_id, summary)
         return {
             "driver_id": driver_id,
             "trip_id": trip["trip_id"],
             "normalized_samples": len(samples),
-            "accepted_samples": result.accepted,
-            "quarantined_samples": result.quarantined,
-            "total_samples": result.total_samples,
-            "issue_counts": result.issue_counts,
+            "accepted_samples": result.accepted if result else 0,
+            "quarantined_samples": result.quarantined if result else 0,
+            "total_samples": result.total_samples if result else 0,
+            "issue_counts": result.issue_counts if result else {},
             "retry_safe": True,
-            "raw_phone_axes_persisted": False,
+            "raw_phone_axes_persisted": archive_key is not None,
+            "trip": summary,
         }
+
+    @app.get("/v1/drivers/{driver_id}/trips")
+    def list_trips(driver_id: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        bounded = max(1, min(limit, 100))
+        start = max(0, offset)
+        items = trips.list(driver_id, limit=bounded, offset=start)
+        total = trips.count(driver_id)
+        next_offset = start + len(items) if start + len(items) < total else None
+        return {"driver_id": driver_id, "items": items, "count": len(items), "total": total, "next_offset": next_offset}
+
+    @app.get("/v1/drivers/{driver_id}/trips/{trip_id}")
+    def get_trip(driver_id: str, trip_id: UUID) -> dict[str, Any]:
+        item = trips.get(driver_id, str(trip_id))
+        if item is None:
+            raise HTTPException(status_code=404, detail="Trip not found")
+        return item
 
     @app.post("/v1/integrations/tesla/fleet-telemetry/{driver_id}")
     def ingest_tesla_fleet_telemetry(

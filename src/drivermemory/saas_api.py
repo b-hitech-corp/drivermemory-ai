@@ -28,6 +28,7 @@ from .driver_credentials import (
 )
 from .scoring import build_profile
 from .store import SQLiteTelemetryStore
+from .trip_history import PostgresTripStore, SQLiteTripStore
 from .tenant_ids import scoped_driver_id
 from .tenancy import IssuedTenantApiKey, Tenant, TenantApiKey, TenantAuthenticationError, TenantPrincipal, TenantStore
 
@@ -115,6 +116,8 @@ def _required_scope(method: str, path: str) -> str | None:
         return None
     if path.endswith("/telemetry"):
         return "telemetry:write"
+    if "/trips" in path:
+        return "profile:read" if method == "GET" else "telemetry:write"
     if "/consents" in path:
         return "consent:read" if method == "GET" else "consent:write"
     if path.endswith("/audit"):
@@ -249,6 +252,7 @@ def _build_stores():
         return (
             tenants,
             PostgresTelemetryStore(database_url),
+            PostgresTripStore(database_url),
             PostgresConsentStore(database_url),
             PostgresAuditStore(database_url),
             PostgresAuthStore(database_url, session_pepper=session_pepper),
@@ -256,9 +260,11 @@ def _build_stores():
             "postgresql",
         )
     tenants = TenantStore(control_db, key_pepper=pepper)
+    telemetry = SQLiteTelemetryStore()
     return (
         tenants,
-        SQLiteTelemetryStore(),
+        telemetry,
+        SQLiteTripStore(telemetry.path),
         SQLiteConsentStore(control_db),
         SQLiteAuditStore(control_db),
         AuthStore(control_db, session_pepper=session_pepper),
@@ -283,9 +289,16 @@ def _set_session_cookie(response: FastAPIResponse, token: str) -> None:
 
 
 def create_saas_app():
-    tenants, telemetry, consents, audits, auth, driver_credentials, storage_name = _build_stores()
+    tenants, telemetry, trips, consents, audits, auth, driver_credentials, storage_name = _build_stores()
     raw_archive = raw_archive_from_env()
-    app = create_app(telemetry_store=telemetry, consent_store=consents, audit_store=audits, raw_archive=raw_archive)
+    app = create_app(
+        telemetry_store=telemetry,
+        consent_store=consents,
+        audit_store=audits,
+        raw_archive=raw_archive,
+        trip_store=trips,
+        storage_name=storage_name,
+    )
     app.title = "DriverMemory AI SaaS"
     app.version = "0.9.0"
     app.add_middleware(
@@ -473,6 +486,7 @@ def create_saas_app():
         verifier=verifier_from_env(),
         tenants=tenants,
         telemetry=telemetry,
+        trips=trips,
         consents=consents,
         audits=audits,
         driver_credentials=driver_credentials,

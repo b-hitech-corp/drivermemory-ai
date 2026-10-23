@@ -62,6 +62,7 @@ def register_mobile_routes(
     consents,
     audits,
     driver_credentials,
+    trips=None,
     id_pepper: str,
     tenant_slug: str,
     raw_archive=None,
@@ -160,11 +161,19 @@ def register_mobile_routes(
         revoked = _revoke_ingest_consents(subject)
         credentials = _revoke_credentials(tenant.tenant_id, driver_id)
         deleted_samples = telemetry.delete(subject)
+        deleted_trips = trips.delete_driver(subject) if trips is not None else 0
         deleted_raw = raw_archive.delete_driver(subject) if raw_archive is not None else 0
-        _audit("account.delete", subject, deleted_samples=deleted_samples, deleted_raw_objects=deleted_raw)
+        _audit(
+            "account.delete",
+            subject,
+            deleted_samples=deleted_samples,
+            deleted_trips=deleted_trips,
+            deleted_raw_objects=deleted_raw,
+        )
         return {
             "deleted": True,
             "deleted_samples": deleted_samples,
+            "deleted_trips": deleted_trips,
             "deleted_raw_objects": deleted_raw,
             "revoked_consents": revoked,
             "revoked_credentials": credentials,

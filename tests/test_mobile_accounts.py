@@ -154,6 +154,9 @@ def test_signed_in_user_can_sync_trip_and_read_profile(client):
     profile = client.get(f"/v1/drivers/{driver}/profile", headers=_auth(session["token"]))
     assert profile.status_code == 200
     assert profile.json()["driver_id"] == driver
+    history = client.get(f"/v1/drivers/{driver}/trips", headers=_auth(session["token"]))
+    assert history.status_code == 200
+    assert history.json()["count"] == 1
 
     # Same Firebase user always maps to the same driver; consent is not duplicated.
     again = _session(client)
@@ -183,6 +186,7 @@ def test_account_deletion_removes_synced_data_and_revokes_access(client):
     assert deleted.status_code == 200, deleted.text
     body = deleted.json()
     assert body["deleted_samples"] > 0
+    assert body["deleted_trips"] == 1
     assert body["deleted_raw_objects"] == 1
     assert body["revoked_consents"] == 1
     assert client.archive.objects == {}
