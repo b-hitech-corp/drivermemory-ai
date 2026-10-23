@@ -20,4 +20,4 @@ EXPOSE 8000
 
 # The public console requires account/session routes, which the core API lacks.
 # Set DRIVERMEMORY_API_KEY_PEPPER (and SESSION_PEPPER) in the host secret store.
-CMD ["sh", "-c", "exec uvicorn drivermemory.saas_api:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "python -m drivermemory.migrate && exec uvicorn drivermemory.saas_api:app --host 0.0.0.0 --port ${PORT:-8000}"]

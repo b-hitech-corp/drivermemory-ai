@@ -10,7 +10,7 @@ Phone app ──Firebase sign-in (email/password)──► Firebase Auth
     ▼
 https://api.<domain>  (ALB + WAF, TLS via ACM)
     ▼
-ECS Fargate: FastAPI (drivermemory.saas_api) ── migrations on start (advisory lock)
+ECS Fargate / Railway: FastAPI (drivermemory.saas_api) ── migrations on start (advisory lock)
     ├──► RDS PostgreSQL 16 (private subnets, KMS-encrypted, RLS, 14-day backups)
     └──► S3 raw archive (KMS, lifecycle expiry)
 Secrets Manager (DB creds + peppers) · CloudWatch alarms → SNS email · Budget alert
