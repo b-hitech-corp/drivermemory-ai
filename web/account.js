@@ -63,16 +63,18 @@
 
   // ----- Download buttons -----
   document.querySelectorAll('[data-store]').forEach((link) => {
-    const url = link.dataset.store === 'ios' ? cfg.iosUrl : cfg.androidUrl;
+    const store = link.dataset.store;
+    const url = store === 'ios' ? cfg.iosUrl : cfg.androidUrl;
+    const note = link.querySelector('[data-store-note]');
     if (url) {
       link.href = url;
       link.target = '_blank';
       link.rel = 'noopener';
+      if (store === 'android' && cfg.androidNote && note) note.textContent = cfg.androidNote;
     } else {
       link.removeAttribute('href');
       link.setAttribute('aria-disabled', 'true');
       link.classList.add('is-soon');
-      const note = link.querySelector('[data-store-note]');
       if (note) note.textContent = 'Coming soon';
     }
   });
