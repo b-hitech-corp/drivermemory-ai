@@ -72,9 +72,11 @@ Native queue files are app-private but **not encrypted by this application**.
 Multiple completed trips survive restarts with pending, uploading, uploaded or
 failed status. Uploaded raw local files are retained briefly for recovery and
 then removed after seven days; PostgreSQL remains the user-history source and
-the sanitized telemetry archive is stored in S3. Foreground process loss can
-still lose an unfinished trip. These limits make this a supervised/test-data
-pilot, not a validated production driving recorder.
+the sanitized telemetry archive is stored in S3. A user-started trip writes
+minimized GPS batches through the native background location task and is
+recovered on next launch after process loss. Phone IMU delivery is not promised
+while backgrounded. These limits make this a supervised/test-data pilot, not a
+validated production driving recorder.
 
 A future insurance integration must name the recipient and permitted purposes,
 show exact fields and retention, separate quote eligibility from ongoing
@@ -99,9 +101,9 @@ user-entered assumption, never a promised or currently available discount.
    in the deployed PostgreSQL environment. Add encryption for sensitive local
    trip files. Do not ship a tenant-admin key in the mobile app.
 3. Calibrate sensors and quantify error against authorized reference telemetry.
-   Add OS-native activity recognition/background handling only after battery,
-   privacy, reliability, and platform-policy testing. The current app does not
-   wake when closed and makes no background-detection claim.
+   Validate the OS-native background location task for battery, privacy,
+   reliability and platform policy. The current app continues only a trip the
+   user explicitly starts; it does not automatically detect or start trips.
 4. Add a validated on-device perception model with temporal tracking and lane
    relevance before calling light recognition automated. Keep uncertain events
    unknown; do not convert a yellow light into a simple good/bad driver score.

@@ -30,8 +30,7 @@
         "backgroundColor": "#08192E"
       },
       "blockedPermissions": [
-        "android.permission.RECORD_AUDIO",
-        "android.permission.ACCESS_BACKGROUND_LOCATION"
+        "android.permission.RECORD_AUDIO"
       ],
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",
@@ -49,10 +48,12 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "DriverMemory uses speed and heading for your optional driving profile. This version does not save route coordinates.",
-          "isIosBackgroundLocationEnabled": false,
-          "isAndroidBackgroundLocationEnabled": false,
-          "isAndroidForegroundServiceEnabled": false
+          "locationWhenInUsePermission": "DriverMemory uses GPS speed, heading, and accuracy while you prepare and record a trip. Route coordinates are discarded.",
+          "locationAlwaysAndWhenInUsePermission": "DriverMemory continues GPS speed and heading collection only during a trip you start, including when the screen is locked or the app is in the background. Route coordinates are discarded.",
+          "locationAlwaysPermission": "DriverMemory continues GPS speed and heading collection only during a trip you start. Route coordinates are discarded.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
         }
       ],
       [

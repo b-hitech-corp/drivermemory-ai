@@ -6,6 +6,9 @@ const finite = x => typeof x === 'number' && Number.isFinite(x);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const modes = ['human', 'driver_assist', 'ads', 'unknown'];
 const goodFix = s => finite(s.speed_mps) && s.speed_mps >= 0 && s.speed_mps <= 85 && finite(s.accuracy_m) && s.accuracy_m >= 0 && s.accuracy_m <= 20;
+export const PREFLIGHT_DWELL_MS = 3000;
+const preflightFix = s => (s.speed_mps == null || (finite(s.speed_mps) && s.speed_mps >= 0 && s.speed_mps <= 85))
+  && finite(s.accuracy_m) && s.accuracy_m >= 0 && s.accuracy_m <= 35;
 const percentile = (values, p) => {
   if (!values.length) return null;
   const a = [...values].sort((x, y) => x - y);
@@ -52,24 +55,38 @@ export function newTrip(id, time, mode = 'human', fixedMount = false) {
 
 /** Movement indicates only a POSSIBLE trip. A stationary fix does not prove parking. */
 export class MotionGate {
-  constructor() { this.movingSince = null; this.stillSince = null; this.candidate = false; this.lastTime = -1; }
+  constructor() { this.movingSince = null; this.stillSince = null; this.stillFixes = 0; this.candidate = false; this.lastTime = -1; this.lastMotionAt = null; }
   motion(time, accelerationMagnitude, rotationMagnitude) {
-    if (finite(time) && ((finite(accelerationMagnitude) && accelerationMagnitude > 0.6) || (finite(rotationMagnitude) && rotationMagnitude > 0.15))) this.candidate = true;
+    if (finite(time) && ((finite(accelerationMagnitude) && accelerationMagnitude > 0.6) || (finite(rotationMagnitude) && rotationMagnitude > 0.15))) {
+      this.candidate = true;
+      this.lastMotionAt = time;
+      this.stillSince = null;
+      this.stillFixes = 0;
+    }
   }
   update(s, now = Date.now()) {
-    if (!s || !finite(s.t_ms) || s.t_ms <= this.lastTime || s.t_ms > now + 1000 || now - s.t_ms > 5000 || !goodFix(s)) {
-      this.stillSince = null; this.movingSince = null;
+    if (!s || !finite(s.t_ms) || s.t_ms <= this.lastTime || s.t_ms > now + 1000 || now - s.t_ms > 5000 || !preflightFix(s)) {
+      this.stillSince = null; this.stillFixes = 0; this.movingSince = null;
       return { candidate: this.candidate, canConfirm: false, moving: null };
     }
-    if (s.t_ms - this.lastTime > 5000) { this.stillSince = null; this.movingSince = null; }
+    if (s.t_ms - this.lastTime > 5000) { this.stillSince = null; this.stillFixes = 0; this.movingSince = null; }
     this.lastTime = s.t_ms;
-    if (s.speed_mps >= 4.5) {
+    if (finite(s.speed_mps) && s.speed_mps >= 4.5) {
       this.movingSince ??= s.t_ms;
       if (s.t_ms - this.movingSince >= 8000) this.candidate = true;
     } else this.movingSince = null;
-    if (s.speed_mps <= 0.5) this.stillSince ??= s.t_ms;
-    else this.stillSince = null;
-    return { candidate: this.candidate, canConfirm: this.stillSince !== null && s.t_ms - this.stillSince >= 8000, moving: s.speed_mps > 0.5 };
+    const phoneRecentlyMoved = this.lastMotionAt !== null && now - this.lastMotionAt < 1500;
+    const moving = finite(s.speed_mps) ? s.speed_mps > 0.8 : null;
+    if (!moving && !phoneRecentlyMoved) {
+      this.stillSince ??= s.t_ms;
+      this.stillFixes += 1;
+    } else {
+      this.stillSince = null;
+      this.stillFixes = 0;
+    }
+    return { candidate: this.candidate,
+      canConfirm: this.stillSince !== null && this.stillFixes >= 2 && s.t_ms - this.stillSince >= PREFLIGHT_DWELL_MS,
+      moving };
   }
 }
 

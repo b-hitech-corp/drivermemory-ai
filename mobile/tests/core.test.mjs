@@ -14,7 +14,9 @@ test('constant speed detects a candidate without gyroscope rotation', () => { co
 test('walking speed alone is not classified as vehicle travel', () => { const g = new MotionGate(); for (let i = 0; i < 30; i++) g.update(fix(i * 1000, 1.5), i * 1000); assert.equal(g.candidate, false); });
 test('requires sustained stationary fixes', () => { const g = new MotionGate(); assert.equal(g.update(fix(0), 0).canConfirm, false); for (let i = 1; i <= 8; i++) g.update(fix(i * 1000), i * 1000); assert.equal(g.update(fix(9000), 9000).canConfirm, true); });
 test('stale fix cannot permit interaction', () => { const g = new MotionGate(); assert.equal(g.update(fix(0), 7000).canConfirm, false); });
-test('unknown speed cannot permit interaction', () => { const g = new MotionGate(); assert.equal(g.update(fix(1000, null), 1000).canConfirm, false); });
+test('stationary preflight can become ready when iOS omits speed', () => { const g = new MotionGate(); for (let i = 0; i <= 3; i++) g.update(fix(i * 1000, null), i * 1000); assert.equal(g.update(fix(4000, null), 4000).canConfirm, true); });
+test('recent phone movement resets the shorter preflight dwell', () => { const g = new MotionGate(); g.update(fix(0, null), 0); g.update(fix(1000, null), 1000); g.motion(2000, 1, 0); assert.equal(g.update(fix(3000, null), 3000).canConfirm, false); });
+test('poor GPS accuracy cannot unlock trip start', () => { const g = new MotionGate(); for (let i = 0; i <= 5; i++) g.update({ ...fix(i * 1000, null), accuracy_m: 80 }, i * 1000); assert.equal(g.update({ ...fix(6000, null), accuracy_m: 80 }, 6000).canConfirm, false); });
 test('sampling gap resets stationary dwell', () => { const g = new MotionGate(); g.update(fix(0), 0); assert.equal(g.update(fix(20000), 20000).canConfirm, false); });
 test('non-monotonic detector input is rejected', () => { const g = new MotionGate(); g.update(fix(1000), 1000); assert.equal(g.update(fix(500), 1000).canConfirm, false); });
 for (const role of ['passenger', 'unconfirmed']) test(`${role} does not contribute to driver learning`, () => { const t = fresh(); t.role = role; assert.equal(summarize(t).usable_intervals, 0); });
