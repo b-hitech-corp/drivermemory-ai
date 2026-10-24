@@ -105,8 +105,9 @@ not server-collected in v1.
 | Channel | Link | Status |
 | --- | --- | --- |
 | TestFlight external public link | `https://testflight.apple.com/join/ftCDKpyp` | Live |
+| Temporary Android test APK | `https://expo.dev/artifacts/eas/iZI2TNW5SzGTkhgc4-lmxNcb6LOLTPIJWwEfqZbFLrk.apk` | Live until 7 November 2026 |
 | Google Play testing opt-in link | Pending Play Console release | Pending |
 
-Only these stable store testing links should replace the website's current
-download placeholders. EAS artifact links and ad hoc iOS links are temporary
-engineering artifacts and are not public download links.
+The website currently exposes the Android APK as a time-boxed testing
+exception. Replace it with the Google Play opt-in or production link before
+the EAS artifact expires.
