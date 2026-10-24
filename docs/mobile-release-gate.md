@@ -1,6 +1,7 @@
 # Internal mobile release gate
 
-This runbook applies to the supervised, foreground-only DriverMemory pilot.
+This runbook applies to the supervised DriverMemory pilot with user-started
+background trip continuity.
 Passing it authorizes internal device evaluation, not public distribution,
 insurance use, validated driving scores, or autonomous-vehicle control.
 
@@ -87,7 +88,7 @@ Commit only the public configuration: the correct `expo.owner` and
 `expo.extra.eas.projectId` in `mobile/app.json`, and any reviewed configuration
 changes from setup. Do not invent an Expo project ID. Preserve internal
 preview distribution, preview environment, Android APK output, and
-`ios.simulator: false`. The CLI pin is 23.2.0, verified against Expo's CLI
+`ios.simulator: false`. The CLI pin is 25.2.0, verified against Expo's CLI
 reference when this change was authored, not a claim of perpetual latest.
 
 The initial interactive builds establish remote signing credentials. The CI
@@ -137,13 +138,13 @@ installation, reliable sensors, deletion, or safe field behavior.
 
 ## Known remaining limits
 
-Native storage is not encrypted by this app. Crash-recoverable storage,
-cleanup of orphaned camera files after process death, and device-level deletion
-proof remain release blockers for sensitive production data. This patch
-serializes in-process reads/exports/deletes and waits for a pending clip before
-announcing deletion; it does not implement crash-atomic storage or recall files
-already shared externally. A foreground process kill can lose an unfinished
-trip. Expiry cleanup still runs on a later launch, not exactly at 24 hours.
+Native storage is not encrypted by this app. Device-level deletion proof and
+cleanup of orphaned camera files after process death remain release blockers for
+sensitive production data. Active trip metadata and minimized background GPS
+batches are crash recoverable; a recovered trip is finalized on the next launch.
+Phone IMU delivery in the background remains operating-system dependent, so GPS
+speed/course remains the continuity source. Expiry cleanup still runs on a later
+launch rather than at an exact wall-clock deadline.
 
 Unit tests use injected native adapters and synthetic EAS response fixtures.
 The preflight is a structural check; `npm ci` performs actual graph/integrity

@@ -29,8 +29,11 @@ export function checkReleaseInputs({ pkg, lock, app, eas, requireEas = false }) 
   }
   if (app?.android?.allowBackup !== false) errors.push('Keep Android app backup disabled for this pilot.');
   const blocked = app?.android?.blockedPermissions || [];
-  for (const p of ['android.permission.RECORD_AUDIO', 'android.permission.ACCESS_BACKGROUND_LOCATION']) {
-    if (!blocked.includes(p)) errors.push(`Pilot must block ${p}.`);
+  if (!blocked.includes('android.permission.RECORD_AUDIO')) errors.push('Pilot must block android.permission.RECORD_AUDIO.');
+  if (blocked.includes('android.permission.ACCESS_BACKGROUND_LOCATION')) errors.push('Background trip capture cannot block android.permission.ACCESS_BACKGROUND_LOCATION.');
+  const locationPlugin = (app?.plugins || []).find(plugin => Array.isArray(plugin) && plugin[0] === 'expo-location')?.[1];
+  if (!locationPlugin?.isIosBackgroundLocationEnabled || !locationPlugin?.isAndroidBackgroundLocationEnabled || !locationPlugin?.isAndroidForegroundServiceEnabled) {
+    errors.push('Enable reviewed background location and the Android foreground service in the expo-location plugin.');
   }
   if (requireEas) {
     if (!uuid(app?.extra?.eas?.projectId)) errors.push('Run EAS init under the intended account and commit expo.extra.eas.projectId to mobile/app.json.');

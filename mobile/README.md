@@ -78,13 +78,15 @@ calibrated vehicle-frame braking or cornering measurements.
 
 While parked, secure the phone in a rigid support, confirm it will not be
 handled during the trip, then enable local collection and detection. Wait for
-eight seconds of reliable stationary speed readings, select
+several recent and accurate GPS readings while the phone stays still, select
 human/assist/ADS/unknown, and confirm that you are the driver. Motion alone only
 suggests a possible trip.
 Enable the optional road camera before starting. It records one silent clip,
 up to 30 seconds or 20 MB, not continuous dashcam footage. Stop when safe;
-backgrounding the app stops capture. Review and manually tag a light only
-while parked. A completed trip is placed in the durable local queue. Signed-in
+GPS capture continues for the active trip when the screen locks or the app is
+backgrounded. Coordinates are discarded before background batches are stored.
+Phone IMU delivery may pause in the background. Review and manually tag a light
+only while parked. A completed trip is placed in the durable local queue. Signed-in
 users sync automatically; offline trips retry when the app reconnects.
 Successfully synced raw trip files are removed from the local cache after seven
 days; the durable history remains available from PostgreSQL through the API.

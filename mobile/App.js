@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Image, KeyboardAvoidingView, Platform, StatusBar, ScrollView, View, Text, Pressable, Switch, TextInput, StyleSheet, ImageBackground, Modal } from 'react-native';
+import { Alert, AppState, Image, KeyboardAvoidingView, Linking, Platform, StatusBar, ScrollView, View, Text, Pressable, Switch, TextInput, StyleSheet, ImageBackground, Modal } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
@@ -19,7 +19,20 @@ const FIREBASE_API_KEY = process.env.EXPO_PUBLIC_FIREBASE_API_KEY || '';
 const APP_VERSION = appConfig?.expo?.version || null;
 import { startCapture } from './src/capture';
 import { interruptsCapture } from './src/capture-session.mjs';
+import { mergeLocationSamples } from './src/location-sample.mjs';
+import { beginBackgroundTrip, discardBackgroundTrip, endBackgroundTrip, getBackgroundLocationAccess, recoverBackgroundTrip, requestBackgroundLocationAccess } from './src/background-location';
 import { saveLatest, clearLocal, listLocalTrips, markTripSyncState, pendingTrips, retainClip, discardClip, shareJSON } from './src/storage';
+
+async function recoverInterruptedCapture() {
+  const recovered = await recoverBackgroundTrip();
+  if (!recovered) return;
+  const trip = recovered.trip;
+  trip.samples = mergeLocationSamples(recovered.samples, trip.samples || [], MAX_SAMPLES);
+  if (!trip.samples.length) return;
+  trip.ended_at_ms = Math.min(trip.started_at_ms + 4 * 3600000, Math.max(Date.now(), trip.samples.at(-1).t_ms));
+  trip.interruption = 'Recovered after the app was closed during recording';
+  await saveLatest(trip);
+}
 
 function Button({ title, onPress, disabled = false, secondary = false }) {
   return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[s.button, secondary && s.secondary, disabled && s.disabled]}><Text style={[s.buttonText, secondary && s.secondaryText]}>{title}</Text></Pressable>;
@@ -100,7 +113,7 @@ function NavigationDrawer({ visible, onClose, onNavigate }) {
     <View style={s.drawerLayer}><Pressable accessibilityLabel="Close menu" style={s.drawerScrim} onPress={onClose} />
       <View style={s.drawerPanel}><View style={s.drawerBrandRow}><View><Text style={s.drawerBrand}>DRM <Text style={s.drawerBrandBlue}>Ai</Text></Text><Text style={s.drawerCaption}>DriverMemory AI</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Close menu" onPress={onClose} style={s.drawerClose}><Text style={s.drawerCloseText}>×</Text></Pressable></View>
         <Text style={s.drawerSection}>NAVIGATION</Text>{items.map(([key, label]) => <Pressable key={key} accessibilityRole="button" onPress={() => onNavigate(key)} style={s.drawerItem}><Text style={s.drawerItemText}>{label}</Text><Text style={s.drawerChevron}>›</Text></Pressable>)}
-        <View style={s.drawerPrivacy}><Text style={s.drawerPrivacyTitle}>Private phone capture</Text><Text style={s.drawerPrivacyText}>Foreground collection only. No automatic insurer or vehicle sharing.</Text></View>
+        <View style={s.drawerPrivacy}><Text style={s.drawerPrivacyTitle}>Private phone capture</Text><Text style={s.drawerPrivacyText}>Background GPS only during an active trip. No automatic insurer or vehicle sharing.</Text></View>
       </View>
     </View>
   </Modal>;
@@ -198,7 +211,8 @@ function DriverMemoryApp() {
   const [phoneMounted, setPhoneMounted] = useState(false);
   const [listening, setListening] = useState(false), [recording, setRecording] = useState(false), [busy, setBusy] = useState(false);
   const [sensorCheck, setSensorCheck] = useState({ gps: false, accelerometer: false, gyroscope: false });
-  const [status, setStatus] = useState('Set up while safely parked. Capture works only while the app is open.');
+  const [backgroundAccess, setBackgroundAccess] = useState('unknown');
+  const [status, setStatus] = useState('Set up while safely parked. An active trip can continue in the background.');
   const [error, setError] = useState(''), [fix, setFix] = useState(null), [gateState, setGateState] = useState({ canConfirm: false, candidate: false });
   const [count, setCount] = useState(0), [latest, setLatest] = useState(null), [mode, setMode] = useState('human');
   const [localTripRecords, setLocalTripRecords] = useState([]), [serverTrips, setServerTrips] = useState([]);
@@ -212,7 +226,7 @@ function DriverMemoryApp() {
   const [shareConsent, setShareConsent] = useState(false);
   const [syncing, setSyncing] = useState(false), [syncResult, setSyncResult] = useState(null), [serverProfile, setServerProfile] = useState(null);
   const [now, setNow] = useState(Date.now());
-  const gate = useRef(new MotionGate()), stopCapture = useRef(null), trip = useRef(null), camera = useRef(null), clipPromise = useRef(null);
+  const gate = useRef(new MotionGate()), stopCapture = useRef(null), trip = useRef(null), camera = useRef(null), clipPromise = useRef(null), backgroundActive = useRef(false);
   const captureAbort = useRef(null), syncAbort = useRef(null), erasing = useRef(false), deviceSession = useRef(null), accountRef = useRef(null), syncRunning = useRef(false);
   const captureEpoch = useRef(0), privacyEpoch = useRef(0), storageQueue = useRef(Promise.resolve()), finishing = useRef(false), mounted = useRef(true);
   const persist = action => { const next = storageQueue.current.then(action); storageQueue.current = next.catch(() => {}); return next; };
@@ -222,9 +236,9 @@ function DriverMemoryApp() {
   const startReady = canStart && (!cameraOn || cameraReady);
   const startBlocker = !parked ? 'Confirm “I am safely parked” above.'
     : !phoneMounted ? 'Confirm that the phone is fixed in its support.'
-      : !consent ? 'Allow local motion and speed collection.'
+      : !consent ? 'Allow trip recording in foreground and background.'
         : !sensorCheck.gps ? 'Waiting for the first GPS update.'
-          : !gpsReady ? 'Keep the phone still while the GPS stabilizes for about 8 seconds.'
+          : !gpsReady ? 'Keep the mounted phone still while GPS obtains a recent, accurate fix.'
             : cameraOn && !cameraReady ? 'Waiting for the optional camera to become ready.'
               : !startReady ? 'Trip setup is still in progress.' : null;
   const moving = listening && (!fix || now - fix.t_ms > 5000 || fix.t_ms > now + 1000 || !gateState.canConfirm);
@@ -239,8 +253,17 @@ function DriverMemoryApp() {
     trip.current = null;
     if (mounted.current) { setListening(false); setRecording(false); setParked(reason === 'Trip complete'); setPhoneMounted(false); setBusy(true); setGateState({ canConfirm: false, candidate: false }); }
     try {
+      let backgroundSamples = [];
+      if (current) {
+        try { backgroundSamples = await endBackgroundTrip(current.trip_id); }
+        catch (backgroundError) { displayError(`Background capture cleanup failed: ${backgroundError.message}`); }
+      } else if (!save) {
+        await discardBackgroundTrip().catch(() => {});
+      }
+      backgroundActive.current = false;
       if (clipPromise.current) { camera.current?.stopRecording(); await clipPromise.current; }
       if (current && save && epoch === privacyEpoch.current) {
+        current.samples = mergeLocationSamples(backgroundSamples, current.samples, MAX_SAMPLES);
         current.ended_at_ms = Math.min(current.started_at_ms + 14400000, Math.max(Date.now(), current.samples.at(-1)?.t_ms || current.started_at_ms));
         current.interruption = reason === 'Trip complete' ? null : reason;
         await persist(async () => { if (privacyEpoch.current === epoch) await saveLatest(current); });
@@ -258,7 +281,7 @@ function DriverMemoryApp() {
   useEffect(() => {
     mounted.current = true;
     const loadEpoch = privacyEpoch.current;
-    Promise.all([loadSession(), persist(listLocalTrips).catch(error => { displayError(error); return []; }), loadOnboarding(), loadLocalProfile()]).then(([saved, records, onboarding, localProfile]) => {
+    Promise.all([loadSession(), persist(async () => { await recoverInterruptedCapture(); return listLocalTrips(); }).catch(error => { displayError(error); return []; }), loadOnboarding(), loadLocalProfile()]).then(([saved, records, onboarding, localProfile]) => {
       if (!mounted.current || privacyEpoch.current !== loadEpoch) return;
       if (saved) {
         accountRef.current = saved; setAccount(saved);
@@ -309,7 +332,17 @@ function DriverMemoryApp() {
         if (mounted.current) setSyncing(false);
       }
       if (event === 'active' && accountRef.current) setTimeout(() => { void syncPendingTrips(true); }, 0);
-      if (interruptsCapture(event, Boolean(stopCapture.current || trip.current))) {
+      if (event === 'active' && stopCapture.current && !trip.current) {
+        void getBackgroundLocationAccess()
+          .then(access => { if (mounted.current) setBackgroundAccess(access.granted ? 'granted' : access.unavailable ? 'unavailable' : 'denied'); })
+          .catch(() => { if (mounted.current) setBackgroundAccess('denied'); });
+      }
+      if (event === 'background' && trip.current && mounted.current) {
+        setStatus(backgroundActive.current
+          ? 'Trip GPS recording continues securely in the background.'
+          : 'Background GPS is unavailable. Reopen DriverMemory to continue collecting this trip.');
+      }
+      if (interruptsCapture(event, Boolean(trip.current)) && stopCapture.current) {
         setParked(false); void finish(`App ${event}: capture stopped`);
       }
     };
@@ -361,16 +394,42 @@ function DriverMemoryApp() {
           }
         }
       });
+      try {
+        // Android requires foreground permission before it can open the
+        // system screen for "Allow all the time" background access.
+        const access = await requestBackgroundLocationAccess();
+        if (captureEpoch.current !== epoch || controller.signal.aborted) { stop(); return; }
+        setBackgroundAccess(access.granted ? 'granted' : access.unavailable ? 'unavailable' : 'denied');
+      } catch {
+        if (captureEpoch.current === epoch) setBackgroundAccess('denied');
+      }
       if (captureEpoch.current !== epoch || !mounted.current) { stop(); return; }
       stopCapture.current = stop; setListening(true); setStatus('Listening locally. Nothing is saved until you confirm a driver trip.');
     } catch (e) { if (e.name !== 'AbortError' && captureEpoch.current === epoch) displayError(e); }
     finally { if (mounted.current && captureEpoch.current === epoch) setBusy(false); }
   }
 
-  function startTrip() {
+  async function startTrip() {
     if (!canStart || erasing.current) return;
-    const t = newTrip(Crypto.randomUUID(), Date.now(), mode, phoneMounted), epoch = privacyEpoch.current;
-    trip.current = t; setRecording(true); setCount(0); setError(''); setStatus('Recording locally. Keep your attention on the road.');
+    const t = newTrip(Crypto.randomUUID(), Date.now(), mode, phoneMounted), epoch = privacyEpoch.current, capture = captureEpoch.current;
+    setBusy(true); setError('');
+    let backgroundStarted = false;
+    try {
+      const active = await beginBackgroundTrip(t);
+      if (privacyEpoch.current !== epoch || captureEpoch.current !== capture || erasing.current) { await discardBackgroundTrip(); if (mounted.current) setBusy(false); return; }
+      backgroundStarted = active;
+      backgroundActive.current = active;
+      setBackgroundAccess(active ? 'granted' : 'unavailable');
+      if (!active) displayError('Background recording is unavailable in this client. Keep DriverMemory open for this trip.');
+    } catch (backgroundError) {
+      backgroundActive.current = false;
+      setBackgroundAccess('denied');
+      displayError(`Background recording is unavailable: ${backgroundError.message}. Keep DriverMemory open for this trip.`);
+    }
+    if (privacyEpoch.current !== epoch || captureEpoch.current !== capture || erasing.current) { await discardBackgroundTrip().catch(() => {}); if (mounted.current) setBusy(false); return; }
+    trip.current = t; setRecording(true); setCount(0); setBusy(false); setStatus(backgroundStarted
+      ? 'Recording locally. GPS continues if the screen locks. Keep your attention on the road.'
+      : 'Recording while DriverMemory stays open. Keep your attention on the road.');
     if (cameraOn && cameraReady && camera.current) {
       const started = Date.now();
       const pending = (async () => {
@@ -695,7 +754,7 @@ function DriverMemoryApp() {
 
       <View style={s.syncChoiceCard}><Text style={s.h2}>How your trips are saved</Text>
         <Text style={s.body}>With an account, completed trips sync automatically to your private DriverMemory history. If the connection is unavailable, they wait safely on this phone and retry later.</Text>
-        <Text style={s.muted}>This version sends trip timing, speed, GPS accuracy, heading and phone motion evidence. It does not send route coordinates, video or microphone recordings.</Text>
+        <Text style={s.muted}>This version sends trip timing, speed, GPS accuracy, heading and phone motion evidence. Active trips can continue in the background. It does not send route coordinates, video or microphone recordings.</Text>
       </View>
 
       <View style={s.accountActions}><Button title="Create my account" onPress={() => openAuth('signup', 'account_choice')} />
@@ -754,9 +813,9 @@ function DriverMemoryApp() {
       <Text style={s.setupTitle}>Let’s get you set up</Text><Text style={s.setupSubtitle}>Choose the features you want to use. System permission prompts appear when needed.</Text>
       <PermissionRow icon="▣" title="Camera" description="Optional silent road clip for manual review." value={setupCamera} onChange={setSetupCamera} />
       <PermissionRow icon="⌁" title="Motion & Activity" description="Measures phone movement for trip evidence." value={setupMotion} onChange={setSetupMotion} />
-      <PermissionRow icon="⌖" title="Location" description="Uses speed and heading while the app is open." value={setupLocation} onChange={setSetupLocation} />
+      <PermissionRow icon="⌖" title="Location" description="Uses speed and heading during a trip, including in the background." value={setupLocation} onChange={setSetupLocation} />
       <PermissionRow icon="♢" title="Notifications" description="Preference for future trip summaries and alerts." value={notificationsOn} onChange={setNotificationsOn} />
-      <View style={s.privacyBanner}><View style={s.permissionIcon}><Text style={s.permissionIconText}>◇</Text></View><View style={{ flex: 1 }}><Text style={s.permissionTitle}>Your privacy matters</Text><Text style={s.permissionDescription}>No background recording, route history, or insurer sharing in this version.</Text></View></View>
+      <View style={s.privacyBanner}><View style={s.permissionIcon}><Text style={s.permissionIconText}>◇</Text></View><View style={{ flex: 1 }}><Text style={s.permissionTitle}>Your privacy matters</Text><Text style={s.permissionDescription}>Background GPS runs only during a trip you start and stops when you end it. Route coordinates are discarded and never uploaded.</Text></View></View>
       {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
     </ScrollView>
     <View style={s.setupFooter}><Button title={busy ? 'Preparing…' : 'Continue  →'} disabled={busy} onPress={completeSetup} /></View>
@@ -767,33 +826,35 @@ function DriverMemoryApp() {
     {[
       ['1', 'Fix the phone securely', 'Place the phone on a rigid support with a clear GPS signal. Stay safely parked.'],
       ['2', 'Confirm the checklist', 'Open Trip Recorder and confirm that you are parked, the phone is fixed, and local collection is allowed.'],
-      ['3', 'Enable trip detection', 'The app starts GPS, accelerometer, and gyroscope monitoring in the foreground. It does not save a driver trip yet.'],
-      ['4', 'Wait about 8 seconds', 'Several stationary GPS readings are needed to confirm that the signal is recent and accurate and that interaction is still safe while parked.'],
+      ['3', 'Enable trip detection', 'The app checks GPS, accelerometer, gyroscope, and background permission. It does not save a driver trip yet.'],
+      ['4', 'Wait for GPS readiness', 'A few recent, accurate GPS readings and a still phone are required. This usually takes a few seconds but can take longer indoors.'],
       ['5', 'Start before moving', 'When the Start trip button becomes available, press it while still parked, then begin driving.'],
-      ['6', 'Drive without touching the phone', 'Keep DriverMemory open. The app records local motion and speed evidence; leaving the app stops capture.'],
+      ['6', 'Drive without touching the phone', 'The active trip continues if the screen locks or DriverMemory moves to the background. Android shows a persistent recording notification.'],
       ['7', 'Stop after parking', 'Park safely, stop the capture, then review the dashboard, score, events, and export controls.'],
     ].map(([number, title, body]) => <View key={number} style={s.guideStep}><View style={s.guideNumber}><Text style={s.guideNumberText}>{number}</Text></View><View style={{ flex: 1 }}><Text style={s.permissionTitle}>{title}</Text><Text style={s.permissionDescription}>{body}</Text></View></View>)}
-    <View style={s.card}><Text style={s.h2}>What is collected?</Text><Text style={s.body}>GPS speed, heading and accuracy; accelerometer and gyroscope summaries; timestamps; and an optional silent road clip. The app does not retain route coordinates.</Text></View>
+    <View style={s.card}><Text style={s.h2}>What is collected?</Text><Text style={s.body}>GPS speed, heading and accuracy; accelerometer and gyroscope summaries; timestamps; and an optional silent road clip. During an active trip, background GPS preserves continuity without retaining route coordinates.</Text></View>
     <Button title="Open Trip Recorder" onPress={() => setScreen('capture')} />
   </Page>;
 
   if (screen === 'capture') return <Page screen={screen} title="Trip Recorder" back onBack={() => setScreen('home')}>
-    <View style={s.captureHero}><Text style={s.dashboardEyebrow}>FOREGROUND PHONE CAPTURE</Text><Text style={s.captureTitle}>{recording ? 'Trip in progress' : 'Ready when parked'}</Text><Text style={s.dashboardMuted}>{status}</Text>
+    <View style={s.captureHero}><Text style={s.dashboardEyebrow}>SECURE PHONE CAPTURE</Text><Text style={s.captureTitle}>{recording ? 'Trip in progress' : 'Ready when parked'}</Text><Text style={s.dashboardMuted}>{status}</Text>
       {recording && <><View style={s.liveMetricRow}><View style={s.liveMetricPrimary}><Text style={s.liveMetricValue}>{liveSpeedKph}</Text><Text style={s.liveMetricUnit}>km/h</Text></View><View style={s.liveMetric}><Text style={s.liveMetricSmallValue}>{liveMinutes}:{liveSeconds}</Text><Text style={s.liveMetricUnit}>duration</Text></View><View style={s.liveMetric}><Text style={s.liveMetricSmallValue}>{liveInsights?.events.length || 0}</Text><Text style={s.liveMetricUnit}>possible events</Text></View></View><View style={s.liveStatusRow}><Text style={s.dashboardMuted}>GPS {liveGpsLabel}{Number.isFinite(fix?.accuracy_m) ? ` · ±${Math.round(fix.accuracy_m)} m` : ''}</Text><Text style={s.dashboardMuted}>{count} GPS samples</Text></View>{liveLastEvent && <View style={s.liveEventNotice}><Text style={s.liveEventNoticeText}>{eventNames[liveLastEvent.type]} · provisional phone estimate</Text></View>}</>}
     </View>
     <View style={s.card}><Text style={s.h2}>{recording ? 'Keep your attention on the road' : 'Trip checklist'}</Text>
-      {recording ? <><Text style={s.muted}>No interaction is required. The capture stops if the app leaves the foreground.</Text><Button title="Stop capture" secondary onPress={() => finish()} /></> : <>
+      {recording ? <><Text style={s.muted}>No interaction is required. The trip continues with background GPS if you lock the screen or use another app. Return here and stop only after parking.</Text><Button title="Stop capture" secondary onPress={() => finish()} /></> : <>
         <Pressable accessibilityRole="button" onPress={() => setScreen('guide')}><Text style={s.link}>How does trip recording work?  →</Text></Pressable>
         <Toggle label="I am safely parked" value={parked} onChange={setParked} disabled={busy || syncing || moving} />
         <Toggle label="The phone is fixed in its support" value={phoneMounted} onChange={setPhoneMounted} disabled={busy || syncing} />
-        <Toggle label="Allow local motion and speed collection" value={consent} disabled={busy || syncing || listening} onChange={setConsent} />
+        <Toggle label="Allow trip recording in foreground and background" value={consent} disabled={busy || syncing || listening} onChange={setConsent} />
         <Toggle label="Optional 30-second silent road clip" value={cameraOn} disabled={!parked || !consent || busy || syncing || moving} onChange={cameraToggle} />
         {!listening ? <Button title={busy ? 'Starting…' : 'Enable trip detection'} disabled={!consent || !parked || busy || syncing} onPress={detect} /> : <>
-          <View style={s.preflightStatus}><View style={[s.preflightDot, gpsReady && s.preflightDotReady]} /><View style={{ flex: 1 }}><Text style={s.preflightTitle}>{startReady ? 'Ready to start' : gpsReady ? 'GPS ready — check confirmations' : 'Preparing sensors — about 8 seconds'}</Text><Text style={s.permissionDescription}>{gpsReady ? 'The GPS evidence is recent and stable. Complete every confirmation before moving.' : 'Stay parked and keep the mounted phone still while several GPS readings are checked.'}</Text></View></View>
+          <View style={s.preflightStatus}><View style={[s.preflightDot, gpsReady && s.preflightDotReady]} /><View style={{ flex: 1 }}><Text style={s.preflightTitle}>{startReady ? 'Ready to start' : gpsReady ? 'GPS ready — check confirmations' : 'Preparing GPS — usually a few seconds'}</Text><Text style={s.permissionDescription}>{gpsReady ? 'The GPS evidence is recent and stable. Complete every confirmation before moving.' : 'Stay parked with the mounted phone still. Move near an open window if GPS remains unavailable indoors.'}</Text></View></View>
           <Text style={s.muted}>Why wait? This confirms GPS quality and that the interaction is still happening while parked. No driver trip is saved until you press Start trip.</Text>
           <View style={s.diagnosticPanel}><Text style={s.diagnosticTitle}>Live phone check</Text>{[
             ['gps', 'GPS updates'], ['accelerometer', 'Accelerometer'], ['gyroscope', 'Gyroscope'],
           ].map(([key, label]) => <View key={key} style={s.diagnosticRow}><View style={[s.diagnosticDot, sensorCheck[key] && s.diagnosticDotActive]} /><Text style={s.diagnosticLabel}>{label}</Text><Text style={[s.diagnosticValue, sensorCheck[key] && s.diagnosticValueActive]}>{sensorCheck[key] ? 'Receiving' : 'Waiting'}</Text></View>)}</View>
+          <Text style={s.muted}>{backgroundAccess === 'granted' ? 'Background GPS is ready for this trip.' : backgroundAccess === 'denied' ? 'Background permission was not granted. The trip works while DriverMemory stays open.' : backgroundAccess === 'unavailable' ? 'Expo Go cannot test background GPS. Use the TestFlight or Android build.' : 'Background GPS permission will be checked.'}</Text>
+          {backgroundAccess === 'denied' && <Button title="Open phone settings" secondary onPress={() => Linking.openSettings().catch(displayError)} />}
           <View style={[s.startRequirement, startReady && s.startRequirementReady]}><Text style={[s.startRequirementText, startReady && s.startRequirementTextReady]}>{startReady ? 'All conditions are complete. Start the trip while still parked.' : `Start button locked: ${startBlocker}`}</Text></View>
           <View style={s.row}>{['human', 'driver_assist', 'ads', 'unknown'].map(m => <Pressable key={m} disabled={!canStart} onPress={() => setMode(m)} style={[s.chip, mode === m && s.selected]}><Text style={[s.small, mode === m && s.smallSelected]}>{m.replace('_', ' ')}</Text></Pressable>)}</View>
           <Button title="I am the driver — start trip" disabled={!startReady} onPress={startTrip} />
@@ -880,7 +941,7 @@ function DriverMemoryApp() {
       <Button title="Sign out" secondary disabled={authBusy || syncing} onPress={signOut} />
     </View>}
 
-    <View style={s.card}><Text style={s.h2}>App preferences</Text><Toggle label="Allow local motion and speed collection" value={consent} disabled={busy || syncing || listening} onChange={setConsent} /><Toggle label="Trip summary notifications" value={notificationsOn} onChange={setNotificationsOn} /></View>
+    <View style={s.card}><Text style={s.h2}>App preferences</Text><Toggle label="Allow trip recording in foreground and background" value={consent} disabled={busy || syncing || listening} onChange={setConsent} /><Toggle label="Trip summary notifications" value={notificationsOn} onChange={setNotificationsOn} /></View>
     {latest && <View style={s.card}><Text style={s.eyebrow}>{latest.demo ? 'SYNTHETIC DEMO' : 'LATEST LOCAL TRIP'}</Text><Text style={s.h2}>Data controls</Text><Text style={s.body}>Choose a comfort preference, then export your portable profile or reviewed trip.</Text><View style={s.row}>{['gentle', 'balanced', 'responsive'].map(value => <Pressable key={value} onPress={() => setPace(value)} style={[s.chip, pace === value && s.selected]}><Text style={[s.small, pace === value && s.smallSelected]}>{value}</Text></Pressable>)}</View><Button title="Export portable profile" disabled={!canReview} onPress={() => exportValue(portableProfile(latest, { pace }), 'drivermemory-profile.json')} /><Button title="Export reviewed trip" secondary disabled={!canReview} onPress={() => exportValue(exportableTrip(latest), 'drivermemory-trip.json')} /></View>}
     {!recording && account && <View style={s.card}><Text style={s.eyebrow}>SECURE CLOUD HISTORY</Text><Text style={s.h2}>Automatic trip sync</Text><Text style={s.body}>Trip timing, speed, GPS accuracy, heading and phone motion evidence are saved to your private account. Route coordinates, video and microphone recordings are excluded.</Text>{syncResult && <Text style={s.muted}>Latest upload: {syncResult.accepted_samples} normalized samples. Retrying the same trip cannot create a duplicate.</Text>}{serverProfile && <Text style={s.muted}>Your profile: {serverProfile.verified_samples} stored samples{serverConfidence == null ? '' : `, ${Math.round(serverConfidence * 100)}% embedding confidence`}.</Text>}<Text style={s.muted}>Deleting your account erases synced trips and their archived telemetry from DriverMemory servers.</Text></View>}
     {!recording && account && <View style={s.dangerCard}><View style={{ flex: 1 }}><Text style={s.dangerTitle}>Delete account</Text><Text style={s.dangerBody}>Permanently remove your account, synced trips and server profile.</Text></View><Pressable accessibilityRole="button" disabled={authBusy || syncing} onPress={confirmDeleteAccount} style={s.dangerButton}><Text style={s.dangerButtonText}>{authBusy ? 'Deleting…' : 'Delete'}</Text></Pressable></View>}

@@ -33,8 +33,9 @@ Record phone-based driving evidence and review your driving insights.
 ### Full description
 
 DriverMemory AI helps you build a private record of how you drive. With your
-phone fixed securely in its support, the app can record foreground GPS speed,
-heading and accuracy together with bounded phone-motion summaries.
+phone fixed securely in its support, the app can record GPS speed, heading and
+accuracy together with bounded phone-motion summaries. A trip explicitly
+started by the user continues when the screen locks or the app is backgrounded.
 
 After parking, review trip duration, evidence quality, possible braking,
 acceleration and cornering events, and descriptive smoothness insights. You can
@@ -43,8 +44,8 @@ automatically to your private DriverMemory history. Offline trips remain queued
 on the phone and retry when the app reconnects.
 
 You stay in control. Motion sensor data is uploaded for trip analysis. Route
-coordinates, microphone audio and road-camera clips are not uploaded. Capture
-runs only while the app is open.
+coordinates, microphone audio and road-camera clips are not uploaded. Background
+location is active only between the user's Start trip and Stop capture actions.
 You can delete the offline cache or permanently delete your account and synced
 trips.
 
@@ -70,13 +71,15 @@ improvement. Email is linked to the Firebase account. Driving records are stored
 under a pseudonymous driver ID. The app has no ads, does not sell data, and does
 not use advertising tracking.
 
-Do not declare route coordinates, microphone audio, background location or
-road-camera video as server-collected data: the v1 sync payload does not upload
-them. Declare phone motion/sensor telemetry as collected for app functionality,
-analytics and model improvement. The app requests foreground
-location, optional camera access, and optional photo-library access for
-on-device features. The optional profile photo stays on the device and is not
-server-collected in v1.
+Do not declare route coordinates, microphone audio or road-camera video as
+server-collected data: the v1 sync payload does not upload them. Declare phone
+motion/sensor telemetry as collected for app functionality, analytics and model
+improvement. Declare and justify foreground and background location permissions:
+background access preserves speed, heading, accuracy and timestamps only during
+a user-started trip. Latitude, longitude and altitude are discarded on-device.
+The app also requests optional camera access and optional photo-library access
+for on-device features. The optional profile photo stays on the device and is
+not server-collected in v1.
 
 ## Review instructions
 
@@ -85,9 +88,10 @@ server-collected in v1.
    invitation or paid subscription is required.
 2. The **Load interface demo** action displays clearly labelled synthetic data
    and lets reviewers inspect Home, Trips, Insights and Profile without driving.
-3. Real capture requires a physical phone, foreground location permission and a
-   stationary GPS signal. The phone must be fixed in its support and the user
-   must confirm they are parked before the Start trip action becomes available.
+3. Real capture requires a physical phone and precise foreground location.
+   Background permission is requested so an active trip can continue with the
+   screen locked. The phone must be fixed in its support and the user must
+   confirm they are parked before the Start trip action becomes available.
 4. The optional camera clip is silent and remains on the phone. Denying camera
    permission does not block telemetry capture.
 5. Sign in, record a real trip and stop after parking. The trip is placed in the

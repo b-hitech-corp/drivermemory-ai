@@ -12,7 +12,7 @@ function fixture() {
     addListener: cb => { calls.push(name); listeners[name] = cb; return sub(name); },
   });
   const Location = {
-    Accuracy: { High: 4 },
+    Accuracy: { High: 4, BestForNavigation: 6 },
     requestForegroundPermissionsAsync: async () => { calls.push('permission'); return { granted: true }; },
     hasServicesEnabledAsync: async () => true,
     watchPositionAsync: async (_, cb, onError) => { calls.push('location'); listeners.location = cb; listeners.error = onError; return sub('location'); },
@@ -46,7 +46,7 @@ test('cancel during late GPS subscription removes returned handle', async () => 
   const pending = captureSession(f.adapters, { ...f.options, signal: c.signal });
   await entered.promise; c.abort(); d.resolve(f.sub('location'));
   await assert.rejects(pending, { name: 'AbortError' });
-  assert.deepEqual(f.removed.sort(), ['gyro', 'location', 'motion']);
+  assert.deepEqual(f.removed, ['location']);
 });
 test('active abort suppresses late fixes, sensor callbacks and warnings', async () => {
   const f = fixture(), c = new AbortController(); await captureSession(f.adapters, { ...f.options, signal: c.signal }); c.abort();
@@ -68,7 +68,13 @@ test('motion denial preserves speed-only collection', async () => {
 });
 test('GPS setup error cleans up existing sensors', async () => {
   const f = fixture(); f.adapters.Location.watchPositionAsync = async () => { throw Error('GPS failure'); };
-  await assert.rejects(captureSession(f.adapters, f.options), /GPS failure/); assert.deepEqual(f.removed.sort(), ['gyro', 'motion']);
+  await assert.rejects(captureSession(f.adapters, f.options), /GPS failure/); assert.deepEqual(f.removed, []);
+});
+test('recent accurate last-known position warms the GPS gate without retaining coordinates', async () => {
+  const f = fixture(); f.adapters.Location.getLastKnownPositionAsync = async () => location;
+  const stop = await captureSession(f.adapters, f.options); stop();
+  assert.equal(f.fixes.length, 1); assert.equal(f.fixes[0].speed_mps, 10);
+  assert.equal('latitude' in f.fixes[0], false);
 });
 test('keeps coordinates and altitude outside captured samples', async () => {
   const f = fixture(), stop = await captureSession(f.adapters, f.options); f.listeners.location(location); stop();
@@ -107,7 +113,9 @@ test('one failing removal does not strand the other subscriptions', async () => 
   const f = fixture(); f.adapters.DeviceMotion.addListener = () => ({ remove() { throw Error('native error'); } });
   const stop = await captureSession(f.adapters, f.options); assert.doesNotThrow(stop); assert.deepEqual(f.removed.sort(), ['gyro', 'location']);
 });
-for (const event of ['background', 'inactive', 'blur']) test(`${event} stops active capture`, () => assert.equal(interruptsCapture(event, true), true));
-test('permission-dialog inactivity does not automatically cancel pending setup', () => assert.equal(interruptsCapture('inactive', false), false));
-test('background cancels setup even before subscriptions exist', () => assert.equal(interruptsCapture('background', false), true));
+test('background preserves a confirmed active trip', () => assert.equal(interruptsCapture('background', true), false));
+test('background stops unconfirmed preflight listening', () => assert.equal(interruptsCapture('background', false), true));
+for (const event of ['inactive', 'blur']) test(`${event} does not interrupt a trip or permission flow`, () => {
+  assert.equal(interruptsCapture(event, true), false); assert.equal(interruptsCapture(event, false), false);
+});
 test('returning to active never auto-resumes capture', () => assert.equal(interruptsCapture('active', true), false));
