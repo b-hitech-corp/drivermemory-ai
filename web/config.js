@@ -5,7 +5,7 @@ window.DRM_SITE = Object.freeze({
   apiUrl: 'https://api.drivermemory.com',
   // Paste the TestFlight public link and the Google Play testing link when they exist.
   // While empty, the buttons show "Coming soon" and the signup form still works.
-  iosUrl: '',
+  iosUrl: 'https://testflight.apple.com/join/ftCDKpyp',
   androidUrl: '',
   supportEmail: 'finetax@b-hitech.com',
 });

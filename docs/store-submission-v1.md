@@ -104,7 +104,7 @@ not server-collected in v1.
 
 | Channel | Link | Status |
 | --- | --- | --- |
-| TestFlight external public link | Pending App Store Connect beta review | Pending |
+| TestFlight external public link | `https://testflight.apple.com/join/ftCDKpyp` | Live |
 | Google Play testing opt-in link | Pending Play Console release | Pending |
 
 Only these stable store testing links should replace the website's current
