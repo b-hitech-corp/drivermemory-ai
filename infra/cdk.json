@@ -7,8 +7,8 @@
     ]
   },
   "context": {
-    "account": "586928288932",
-    "region": "us-east-1",
+    "account": "959015414948",
+    "region": "us-east-2",
     "githubRepo": "b-hitech-corp/drivermemory-ai",
     "stages": {
       "prod": {
