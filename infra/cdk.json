@@ -7,8 +7,8 @@
     ]
   },
   "context": {
-    "account": "586928288932",
-    "region": "us-east-1",
+    "account": "959015414948",
+    "region": "us-east-2",
     "githubRepo": "b-hitech-corp/drivermemory-ai",
     "stages": {
       "prod": {
@@ -16,7 +16,7 @@
         "hostedZoneId": "",
         "hostedZoneName": "",
         "firebaseProjectId": "drm-ai-42647",
-        "alertEmail": "finetax@b-hitech.com",
+        "alertEmail": "developer@drivermemory.com",
         "monthlyBudgetUsd": 150,
         "dbInstanceClass": "t4g.small",
         "desiredCount": 1,
@@ -29,7 +29,7 @@
         "hostedZoneId": "",
         "hostedZoneName": "",
         "firebaseProjectId": "drm-ai-42647",
-        "alertEmail": "finetax@b-hitech.com",
+        "alertEmail": "developer@drivermemory.com",
         "monthlyBudgetUsd": 75,
         "dbInstanceClass": "t4g.micro",
         "desiredCount": 1,

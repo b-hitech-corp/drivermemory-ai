@@ -146,10 +146,9 @@ export class DataLakeStack extends cdk.Stack {
     // ---------- Read access for training (SageMaker / analysts) ----------
     const trainingRole = new iam.Role(this, 'TrainingRole', {
       roleName: 'drivermemory-training',
-      assumedBy: new iam.CompositePrincipal(
-        new iam.ServicePrincipal('sagemaker.amazonaws.com'),
-        new iam.AccountRootPrincipal(),
-      ),
+      assumedBy: new iam.ServicePrincipal('sagemaker.amazonaws.com', {
+        conditions: { StringEquals: { 'aws:SourceAccount': this.account } },
+      }),
       description: 'Read prepared training data and write model artifacts',
     });
     this.bucket.grantRead(trainingRole, 'prepared/*');

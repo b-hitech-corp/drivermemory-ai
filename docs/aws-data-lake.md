@@ -1,12 +1,12 @@
 # AWS data lake: user trips → S3 → training data
 
 The API stays on Railway. Every completed trip from a signed-in user is also written to S3 in AWS account
-`586928288932`. From there it is cataloged daily and turned into training features.
+`959015414948`. From there it is cataloged daily and turned into training features.
 
 ```text
 Phone app ──sync──► API (Railway) ──► PostgreSQL (profiles, consent, audit)
                           │
-                          └──► S3  drivermemory-data-586928288932-us-east-1
+                          └──► S3  drivermemory-data-959015414948-us-east-2
                                  raw/phone_trip_v1/tenant=…/driver=…/date=…/<trip>.json.gz
                                         │  Glue crawler (daily 06:15 UTC) → table drivermemory.raw_phone_trip_v1
                                         ▼
@@ -30,13 +30,13 @@ on a regular schedule.
 
 ## One-time setup (AWS admin, about 15 minutes)
 
-You need Node 22 and AWS CLI credentials for account `586928288932`.
+You need Node 22 and AWS CLI credentials for account `959015414948`.
 
 ```bash
 git clone https://github.com/b-hitech-corp/drivermemory-ai && cd drivermemory-ai/infra
 npm ci
-aws sts get-caller-identity                     # must show 586928288932
-npx cdk bootstrap aws://586928288932/us-east-1  # once per account/region
+aws sts get-caller-identity                     # must show 959015414948
+npx cdk bootstrap aws://959015414948/us-east-2  # once per account/region
 npx cdk deploy DriverMemory-DataLake
 ```
 
@@ -54,8 +54,8 @@ In Railway → DriverMemory Production → `drivermemory-ai` → Variables, add:
 | --- | --- |
 | `AWS_ACCESS_KEY_ID` | from the secret |
 | `AWS_SECRET_ACCESS_KEY` | from the secret |
-| `AWS_DEFAULT_REGION` | `us-east-1` |
-| `DRIVERMEMORY_RAW_BUCKET` | `drivermemory-data-586928288932-us-east-1` |
+| `AWS_DEFAULT_REGION` | `us-east-2` |
+| `DRIVERMEMORY_RAW_BUCKET` | `drivermemory-data-959015414948-us-east-2` |
 
 Railway redeploys automatically. Each accepted trip now also lands in S3. An S3 write failure
 never blocks the user's sync; it is logged instead.

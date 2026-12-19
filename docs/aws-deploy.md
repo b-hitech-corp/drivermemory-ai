@@ -40,7 +40,7 @@ Requires Node 22 and AWS CLI credentials for the target account.
 ```bash
 cd infra
 npm ci
-npx cdk bootstrap aws://<ACCOUNT_ID>/us-east-1
+npx cdk bootstrap aws://<ACCOUNT_ID>/us-east-2
 # If the account already has the GitHub OIDC provider, add: -c createOidcProvider=false
 npx cdk deploy DriverMemory-GithubOidc
 ```
@@ -69,7 +69,7 @@ Actions → **Deploy API to AWS** → Run workflow (`prod`). Later merges to `ma
 that touch the API or `infra/` deploy automatically.
 
 **DNS (if the domain is not in Route 53):** while the deploy runs, open
-ACM (us-east-1) → the pending certificate → add the shown **CNAME** at your DNS
+ACM (us-east-2) → the pending certificate → add the shown **CNAME** at your DNS
 provider. CloudFormation waits until it validates. After the deploy, add:
 
 ```text
