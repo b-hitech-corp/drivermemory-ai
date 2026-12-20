@@ -9,7 +9,7 @@ Read AGENTS.md before changes. DriverMemory is a portable driver-owned behaviora
 - AWS CDK in infra/; optional S3 sanitized trip archive, Glue and Athena.
 - Production API documented at https://api.drivermemory.com, hosted on Railway per deployment context.
 - AWS migration PR #29 targets 959015414948, us-east-2, developer@drivermemory.com. Deployment not verified. Do not assume master has migrated.
-- CI startup failures on PR #29 remain unresolved.
+- CI does not run: GitHub reports "account is locked due to a billing issue" on PR #29 and #31 jobs. Code passes locally; an org billing owner must clear the lock.
 
 ## Repository map
 src/drivermemory/ application; src/bhitech_core/ shared primitives; tests/ Python tests; app/ console; infra/ CDK; migrations/ database; docs/ architecture and operations.
