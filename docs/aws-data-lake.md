@@ -70,7 +70,11 @@ The writer key can only put/delete under `raw/` and list that prefix. It cannot 
    `01-create-trip-features-view` once. After that, `SELECT * FROM trip_features LIMIT 50`.
 4. **Training snapshot:** run `02-unload-training-snapshot` with `RUN_ID` replaced by a date.
    The result is Parquet in `prepared/trip_features/run=<date>/`.
-5. **Train:** use role `drivermemory-training` (SageMaker or a notebook). It reads `prepared/` and
+5. **Per-sample snapshot (sequence models):** run `03-create-trip-samples-view` once, then
+   `04-unload-trip-samples` with the same `RUN_ID`. The result is Parquet in
+   `prepared/trip_samples/run=<date>/`, one row per recorded sample. This is near-raw data and
+   `prepared/` has no automatic expiry, so delete each snapshot once its training run is done.
+6. **Train:** use role `drivermemory-training` (SageMaker or a notebook). It reads `prepared/` and
    writes `models/`. See `ml/README.md`.
 
 ## Cost at pilot scale
