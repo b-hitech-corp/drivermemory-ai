@@ -15,6 +15,21 @@ Training data comes from the AWS data lake. See `docs/aws-data-lake.md` for setu
 | `hard_brake_events`, `hard_accel_events` | events beyond ±3 m/s² |
 | `gps_accuracy_mean_m`, `gaps_over_5s` | data quality: filter or weight on these |
 
+`prepared/trip_samples/run=<id>/` holds one row per recorded sample of the same kind of trip, for
+models that learn from the signal itself:
+
+| Column | Meaning |
+| --- | --- |
+| `tenant_id`, `driver_id`, `trip_id` | pseudonymous identifiers; a driver is `tenant_id` + `driver_id` |
+| `started_at_ms`, `ended_at_ms`, `t_ms` | trip bounds and sample time, Unix milliseconds |
+| `speed_mps`, `accuracy_m`, `heading_deg` | GNSS fix, about one per second |
+| `accel_{x,y,z}_mps2`, `gyro_{x,y,z}_rad_s` | one motion reading per fix, in phone axes |
+| `accel_peak_mps2`, `gyro_peak_rad_s` | largest magnitude since the previous fix |
+| `accel_readings`, `gyro_readings` | sensor readings behind each peak |
+
+Rows are unordered and unfiltered: sort by `t_ms` within a trip and apply accuracy and gap rules when
+loading. Motion columns are null while the app is in the background.
+
 ## Sequence
 
 1. **Now → first ~500 trips:** run the descriptive analysis only, using the distributions and data

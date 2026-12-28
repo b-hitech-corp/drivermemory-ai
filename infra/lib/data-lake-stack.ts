@@ -23,7 +23,7 @@ export interface DataLakeStackProps extends cdk.StackProps {
  *   s3://<bucket>/prepared/…                                                 training snapshots (Athena UNLOAD)
  *   s3://<bucket>/athena-results/…                                           query output (30-day expiry)
  *
- * A daily Glue crawler catalogs raw trips; Athena turns them into per-trip features.
+ * A daily Glue crawler catalogs raw trips; Athena turns them into per-trip features and per-sample signals.
  */
 export class DataLakeStack extends cdk.Stack {
   readonly bucket: s3.Bucket;
@@ -131,6 +131,8 @@ export class DataLakeStack extends cdk.Stack {
     for (const [name, file, description] of [
       ['01-create-trip-features-view', '01_trip_features_view.sql', 'Per-trip driving features from raw phone trips (run once, re-run after schema changes)'],
       ['02-unload-training-snapshot', '02_unload_training_snapshot.sql', 'Write a Parquet training snapshot to prepared/ (replace RUN_ID)'],
+      ['03-create-trip-samples-view', '03_trip_samples_view.sql', 'Per-sample signals from raw phone trips (run once, re-run after schema changes)'],
+      ['04-unload-trip-samples', '04_unload_trip_samples.sql', 'Write a per-sample Parquet snapshot to prepared/ (replace RUN_ID)'],
     ] as const) {
       const query = new athena.CfnNamedQuery(this, `Query${name.slice(0, 2)}`, {
         name,
